@@ -110,6 +110,11 @@ class LocalWhisper(AsrEngine):
                     if attempt == RESTARTS:
                         raise
                     continue
+                if "device" in reply:
+                    self.device = reply["device"]
+                    self._request["device"] = self.device
+                if "fast_streaming" in reply:
+                    self.supports_live_draft = bool(reply["fast_streaming"])
                 return AsrResult(language=reply.get("language") or (language or ""),
                                  text=(reply.get("text") or "").strip())
         raise AssertionError("unreachable")

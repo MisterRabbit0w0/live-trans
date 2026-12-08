@@ -63,12 +63,20 @@ def _required_for(name: str) -> tuple[str, ...]:
     return SENSEVOICE_REQUIRED if is_sensevoice(name) else REQUIRED
 
 
+def _has_sensevoice_files(path: Path) -> bool:
+    return (path / "tokens.txt").is_file() and (
+        (path / "model.int8.onnx").is_file() or (path / "model.onnx").is_file()
+    )
+
+
 def _has_required_files(path: Path, name: str | None = None) -> bool:
     if name is not None:
-        return all((path / f).is_file() for f in _required_for(name))
+        if is_sensevoice(name):
+            return _has_sensevoice_files(path)
+        return all((path / f).is_file() for f in REQUIRED)
     return (
         all((path / f).is_file() for f in REQUIRED)
-        or all((path / f).is_file() for f in SENSEVOICE_REQUIRED)
+        or _has_sensevoice_files(path)
     )
 
 
@@ -214,8 +222,9 @@ def select(model: str = "auto", device: str = "auto", cuda: bool = True,
             raise ModelMissing(names[0])
         model = found
     path = resolve(model, root)
-    if is_sensevoice(model) or (path / "model.int8.onnx").is_file():
-        device, compute = "cpu", "int8"
+    if is_sensevoice(model) or _has_sensevoice_files(path):
+        device = "cpu"
+        compute = "int8" if (path / "model.int8.onnx").is_file() else "fp32"
     else:
         compute = "float16" if device in ("cuda", "mps") else "int8"
     log.info("空闲显存 %d MB → 模型 %s @ %s (%s)", vram, model, device, compute)

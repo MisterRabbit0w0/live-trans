@@ -91,9 +91,10 @@ class Transcriber:
         self._audio_q = queue.Queue(maxsize=256)
         self._asr_q = queue.Queue(maxsize=16)
         # Single-slot latest-only live draft buffer: never queues up, always yields to finals.
-        self._draft_lock = threading.Lock()
+        self._draft_lock = threading.RLock()
         self._draft_audio: np.ndarray | None = None
         self._draft_gen = 0
+        self._draft_active = False
         self._threads = []
         self._capture = None
         self._engine = None
@@ -212,11 +213,12 @@ class Transcriber:
             self._engine = None
 
     def set_paused(self, paused):
-        self._paused = paused
-        if paused:
-            with self._draft_lock:
+        with self._draft_lock:
+            self._paused = paused
+            if paused:
                 self._draft_audio = None
                 self._draft_gen += 1
+                self._draft_active = False
 
     @property
     def paused(self):
@@ -304,12 +306,21 @@ class Transcriber:
                 if flushed() and self._asr_q.empty():
                     return
                 draft_audio, draft_gen = None, 0
-                if self._on_draft is not None and self._accepting_audio():
+                allow_draft = (
+                    self._on_draft is not None
+                    and getattr(self._cfg.asr, "live_draft", True)
+                    and getattr(self._engine, "supports_live_draft", False)
+                    and self._accepting_audio()
+                )
+                if allow_draft:
                     with self._draft_lock:
                         if self._draft_audio is not None:
                             draft_audio = self._draft_audio
                             draft_gen = self._draft_gen
                             self._draft_audio = None
+                elif self._draft_audio is not None:
+                    with self._draft_lock:
+                        self._draft_audio = None
                 if draft_audio is not None:
                     try:
                         transcribe_draft = getattr(
@@ -325,8 +336,9 @@ class Transcriber:
                                 and self._asr_q.empty()
                                 and self._accepting_audio()
                             )
-                        if still_current and result.text:
-                            self._on_draft(result)
+                            if still_current and result.text:
+                                self._draft_active = True
+                                self._on_draft(result)
                     continue
                 try:
                     item = self._asr_q.get(timeout=0.05)
@@ -339,7 +351,21 @@ class Transcriber:
                 result = self._engine.transcribe(audio, language=language)
             except Exception as error:
                 self._report("asr", "error", type(error).__name__)
+                self._clear_stale_draft()
                 continue
             self._report("asr", "ready")
             if result.text:
+                with self._draft_lock:
+                    if self._draft_audio is None:
+                        self._draft_active = False
                 self._on_speech(result, started_at, ended_at, tag)
+            else:
+                self._clear_stale_draft()
+
+    def _clear_stale_draft(self) -> None:
+        if self._on_draft is None:
+            return
+        with self._draft_lock:
+            if self._draft_active and self._draft_audio is None:
+                self._draft_active = False
+                self._on_draft(AsrResult(language="", text=""))

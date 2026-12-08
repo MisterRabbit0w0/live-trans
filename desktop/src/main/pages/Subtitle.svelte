@@ -3,16 +3,23 @@
   import NumberField from "../../lib/components/NumberField.svelte";
   import PageHeading from "../../lib/components/PageHeading.svelte";
   import SubtitleEntry from "../../lib/components/SubtitleEntry.svelte";
+  import Toggle from "../../lib/components/Toggle.svelte";
   import ToggleField from "../../lib/components/ToggleField.svelte";
+  import { call } from "../../lib/core";
   import {
     readBool,
     readNumber,
     setValue,
   } from "../../lib/settings";
+  import { core } from "../../lib/store.svelte";
 
   const opacity = $derived(readNumber("subtitle.opacity"));
   const fontSize = $derived(readNumber("subtitle.font_size"));
   const showOriginal = $derived(readBool("subtitle.show_original"));
+  const clickThrough = $derived(
+    core.state?.app.subtitleClickThrough ??
+      readBool("subtitle.click_through", false),
+  );
 </script>
 
 <div class="page-col">
@@ -56,12 +63,19 @@
       label="显示原文"
       hint="同时显示原文和译文。"
     />
-    <ToggleField
-      path="subtitle.click_through"
-      label="鼠标点击穿透"
-      fallback={false}
-      hint="开启后字幕浮层不拦截鼠标点击，方便操作底层的视频播放器或直播画面；可在此处或系统托盘右键菜单随时解锁拖动。"
-    />
+    <div class="direct-row">
+      <div class="direct-text">
+        <span class="direct-label">鼠标点击穿透</span>
+        <p class="direct-hint">
+          立即生效：开启后字幕浮层不拦截鼠标点击，方便操作底层视频播放器或直播画面；可在此处或系统托盘右键菜单随时解锁拖动。
+        </p>
+      </div>
+      <Toggle
+        checked={clickThrough}
+        label="鼠标点击穿透"
+        onchange={() => void call("app.toggleClickThrough")}
+      />
+    </div>
     <NumberField
       label="字幕字号"
       path="subtitle.font_size"
@@ -146,5 +160,25 @@
     margin: 0;
     font-size: 12px;
     color: var(--md-sys-color-outline);
+  }
+  .direct-row {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+  .direct-text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .direct-label {
+    font-weight: 500;
+  }
+  .direct-hint {
+    margin: 0;
+    font-size: 12px;
+    color: var(--md-sys-color-on-surface-variant);
   }
 </style>

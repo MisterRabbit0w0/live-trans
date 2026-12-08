@@ -56,7 +56,7 @@ class SenseVoiceUnitTests(unittest.TestCase):
         tiny = kaldi_fbank(np.zeros(100, dtype=np.float32))
         self.assertEqual(tiny.shape, (1, 80))
 
-    def test_clean_cjk_spacing_strips_cjk_gaps_and_keeps_english_spaces(self):
+    def test_clean_cjk_spacing_strips_cjk_gaps_and_keeps_english_and_korean_spaces(self):
         self.assertEqual(
             clean_cjk_spacing("今日は みん なと一緒 に 新しい ボス に 。"),
             "今日はみんなと一緒に新しいボスに。",
@@ -65,12 +65,27 @@ class SenseVoiceUnitTests(unittest.TestCase):
             clean_cjk_spacing("Now I want to return to the conservation of energy."),
             "Now I want to return to the conservation of energy.",
         )
+        # Korean Hangul requires genuine word spacing (띄어쓰기).
+        self.assertEqual(
+            clean_cjk_spacing("안녕하세요 여러분 오늘 방송 시작합니다"),
+            "안녕하세요 여러분 오늘 방송 시작합니다",
+        )
 
-    def test_filter_sensevoice_output_suppresses_hallucinations(self):
+    def test_kaldi_fbank_sanitizes_nan_inf_and_2d_audio(self):
+        bad = np.array([[np.nan, np.inf, -np.inf, 0.25] * 200], dtype=np.float32)
+        fb = kaldi_fbank(bad)
+        self.assertEqual(fb.shape[1], 80)
+        self.assertTrue(np.all(np.isfinite(fb)))
+
+    def test_filter_sensevoice_output_suppresses_hallucinations_and_keeps_bgm_speech(self):
         self.assertEqual(filter_sensevoice_output("anything", "nospeech", "Speech", 0.99), "")
+        self.assertEqual(filter_sensevoice_output("anything", "en", "Speech", float("nan")), "")
         self.assertEqual(filter_sensevoice_output("...", "en", "Speech", 0.95), "")
         self.assertEqual(filter_sensevoice_output("I.", "en", "BGM", 0.80), "")
         self.assertEqual(filter_sensevoice_output("그.", "ko", "Speech", 0.40), "")
+        # High-confidence short words over BGM must survive.
+        self.assertEqual(filter_sensevoice_output("好的", "zh", "BGM", 0.94), "好的")
+        self.assertEqual(filter_sensevoice_output("やばい", "ja", "BGM", 0.91), "やばい")
         self.assertEqual(
             filter_sensevoice_output("Let's fight this boss!", "en", "BGM", 0.72),
             "Let's fight this boss!",
@@ -118,6 +133,69 @@ class WhisperGuardTests(unittest.TestCase):
         # Clear high-confidence code-switch (>= 0.92, old < 0.05) switches immediately.
         lang, _ = engine._apply_hysteresis([("<|ja|>", 0.98), ("<|nl|>", 0.01)], update_state=True)
         self.assertEqual(lang, "ja")
+
+        # Low-confidence same-language segment clears stale _pending_flip so later glitch
+        # does not trigger a false non-consecutive 2nd strike.
+        lang, _ = engine._apply_hysteresis([("<|en|>", 0.72), ("<|ja|>", 0.20)], update_state=True)
+        self.assertEqual(lang, "ja")
+        self.assertEqual(engine._pending_flip, "en")
+        lang, _ = engine._apply_hysteresis([("<|ja|>", 0.58), ("<|en|>", 0.30)], update_state=True)
+        self.assertEqual(lang, "ja")
+        self.assertIsNone(engine._pending_flip)
+        lang, _ = engine._apply_hysteresis([("<|en|>", 0.72), ("<|ja|>", 0.20)], update_state=True)
+        self.assertEqual(lang, "ja")
+
+    def test_whisper_hotwords_not_duplicated_and_explicit_lang_uses_greedy_single_pass(self):
+        # NaN stats must be dropped by filter_whisper_segments.
+        self.assertEqual(
+            filter_whisper_segments([
+                SimpleNamespace(
+                    text=" bad",
+                    no_speech_prob=float("nan"),
+                    avg_logprob=-0.2,
+                    compression_ratio=1.0,
+                )
+            ]),
+            "",
+        )
+
+        calls: list[dict] = []
+
+        class FakeModel:
+            def transcribe(self, audio, **kwargs):
+                calls.append(kwargs)
+                seg = SimpleNamespace(
+                    text=" ComfyUI workflow",
+                    no_speech_prob=0.05,
+                    avg_logprob=-0.2,
+                    compression_ratio=1.0,
+                )
+                return [seg], SimpleNamespace(language="en", language_probability=0.95)
+
+        engine = object.__new__(WhisperEngine)
+        engine._model = FakeModel()
+        engine.device = "cpu"
+        engine.model_name = "small"
+        engine._hotwords = "ComfyUI, Elden Ring"
+        engine._confirmed_lang = None
+        engine._pending_flip = None
+        engine._last_prompt = "previous text"
+        engine._last_prompt_lang = "en"
+
+        # Tiny audio short-circuits cleanly.
+        self.assertEqual(
+            engine.transcribe(np.zeros(100, dtype=np.float32), language="en"),
+            ("en", ""),
+        )
+        self.assertEqual(calls, [])
+
+        lang, text = engine.transcribe(np.zeros(1600, dtype=np.float32), language="en")
+        self.assertEqual((lang, text), ("en", "ComfyUI workflow"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["initial_prompt"], "previous text")
+        self.assertEqual(calls[0]["hotwords"], "ComfyUI, Elden Ring")
+        self.assertEqual(calls[0]["best_of"], 1)
+        self.assertEqual(calls[0]["temperature"], 0.0)
 
 
 class LiveDraftPipelineTests(unittest.TestCase):
@@ -244,15 +322,178 @@ class LiveDraftPipelineTests(unittest.TestCase):
         self.assertEqual(data["entries"][0]["text"], "Hello live stream!")
         self.assertEqual(data["entries"][0]["translation"], "你好直播间！")
 
+    def test_empty_final_clears_active_draft_and_slow_engine_disables_draft(self):
+        from livetrans.transcriber import Transcriber
+
+        drafts_seen: list[str] = []
+        speeches: list[str] = []
+
+        class SuppressFinalAsr(AsrEngine):
+            supports_live_draft = True
+
+            def transcribe_draft(self, audio, language=None):
+                return AsrResult(language="en", text="BGM stub...")
+
+            def transcribe(self, audio, language=None):
+                return AsrResult(language="en", text="")
+
+        class TwoStepVad:
+            def __init__(self, on_segment, on_draft=None, **_kwargs):
+                self._on_segment = on_segment
+                self._on_draft = on_draft
+                self._step = 0
+
+            def feed(self, chunk):
+                self._step += 1
+                if self._step == 1 and self._on_draft is not None:
+                    self._on_draft(chunk)
+                elif self._step == 2:
+                    self._on_segment(chunk)
+
+            def finish(self):
+                pass
+
+        class Capture:
+            device_name = "test"
+
+            def __init__(self, cb):
+                self._cb = cb
+
+            def start(self):
+                def run():
+                    self._cb(np.ones(1600, dtype=np.float32) * 0.1)
+                    time.sleep(0.15)
+                    self._cb(np.ones(1600, dtype=np.float32) * 0.1)
+
+                threading.Thread(target=run, daemon=True).start()
+
+            def stop(self):
+                return True
+
+        tr = Transcriber(
+            AppConfig(),
+            on_speech=lambda r, *_a: speeches.append(r.text),
+            report=lambda *_a: None,
+            asr_factory=lambda _c: SuppressFinalAsr(),
+            capture_factory=lambda _c, cb: Capture(cb),
+            vad_factory=TwoStepVad,
+            on_draft=lambda r: drafts_seen.append(r.text),
+        )
+        tr.start()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and drafts_seen != ["BGM stub...", ""]:
+            time.sleep(0.02)
+        self.assertTrue(tr.stop())
+        self.assertEqual(drafts_seen, ["BGM stub...", ""])
+        self.assertEqual(speeches, [])
+
+        # Slow engine (supports_live_draft=False) must never receive draft calls.
+        slow_draft_calls = 0
+
+        class SlowAsr(AsrEngine):
+            supports_live_draft = False
+
+            def transcribe_draft(self, audio, language=None):
+                nonlocal slow_draft_calls
+                slow_draft_calls += 1
+                return AsrResult(language="en", text="should not run")
+
+            def transcribe(self, audio, language=None):
+                return AsrResult(language="en", text="final only")
+
+        slow_drafts: list[str] = []
+        tr2 = Transcriber(
+            AppConfig(),
+            on_speech=lambda r, *_a: speeches.append(r.text),
+            report=lambda *_a: None,
+            asr_factory=lambda _c: SlowAsr(),
+            capture_factory=lambda _c, cb: Capture(cb),
+            vad_factory=TwoStepVad,
+            on_draft=lambda r: slow_drafts.append(r.text),
+        )
+        tr2.start()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not speeches:
+            time.sleep(0.02)
+        self.assertTrue(tr2.stop())
+        self.assertEqual(slow_draft_calls, 0)
+        self.assertEqual(slow_drafts, [])
+        self.assertEqual(speeches, ["final only"])
+
 
 class OrderedSSETranslationTests(unittest.TestCase):
-    def test_think_stripper_handles_chunk_boundaries(self):
+    def test_think_stripper_handles_chunk_boundaries_and_prefilled_close(self):
         s = _ThinkStripper()
         out = []
         for chunk in ("<th", "ink>internal", " thoughts</th", "ink>你好", "世界"):
             out.append(s.feed(chunk))
         self.assertEqual(s.finish(), "你好世界")
         self.assertNotIn("internal", "".join(out))
+
+        # Prefilled <think> templates emit reasoning followed only by </think>.
+        s2 = _ThinkStripper()
+        s2.feed("internal reasoning</th")
+        after_close = s2.feed("ink>最终译文")
+        self.assertEqual(after_close, "最终译文")
+        self.assertEqual(s2.finish(), "最终译文")
+
+    def test_build_messages_keeps_single_leading_system_message(self):
+        tr = OpenAICompatTranslator("http://localhost:11434/v1", "k", "m", "中文")
+        try:
+            msgs = tr._build_messages(
+                "second sentence",
+                source_language="en",
+                history=[("en", "zero", "第零句")],
+                inflight_prev=("en", "first sentence"),
+            )
+        finally:
+            tr.close()
+        roles = [m["role"] for m in msgs]
+        self.assertEqual(roles, ["system", "user", "assistant", "user"])
+        self.assertIn("first sentence", msgs[0]["content"])
+
+    def test_sse_mid_stream_error_raises_and_422_retries_without_enable_thinking(self):
+        class FakeStreamResp:
+            def __init__(self, status_code, lines=None, content_type="text/event-stream"):
+                self.status_code = status_code
+                self._lines = lines or []
+                self.headers = {"content-type": content_type}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+            def iter_lines(self):
+                yield from self._lines
+
+        class ErrorClient:
+            def __init__(self):
+                self.calls = 0
+
+            def stream(self, method, url, json=None):
+                self.calls += 1
+                if "enable_thinking" in json:
+                    return FakeStreamResp(422)
+                return FakeStreamResp(200, [
+                    'data: {"choices":[{"delta":{"content":"半句"}}]}',
+                    'data: {"error":{"message":"rate limit"}}',
+                ])
+
+            def close(self):
+                pass
+
+        tr = OpenAICompatTranslator("http://localhost:11434/v1", "k", "m", "中文")
+        tr._client.close()
+        tr._client = ErrorClient()
+        with self.assertRaises(RuntimeError):
+            tr.translate_stream("Hello", source_language="en")
+        self.assertEqual(tr._client.calls, 2)
 
     def test_openai_compat_translate_stream_and_400_fallback(self):
         class FakeStreamResp:
@@ -377,6 +618,56 @@ class OrderedSSETranslationTests(unittest.TestCase):
         finally:
             stage.stop()
 
+    def test_rapid_submit_never_deadlocks_watermark_and_failed_stream_clears_partial(self):
+        class FastAndFailingTranslator(Translator):
+            def translate(self, text, source_language="", history=None):
+                return f"T:{text}"
+
+            def translate_stream(self, text, source_language="", history=None, *,
+                                 on_delta=None, inflight_prev=None):
+                if text == "partial_fail":
+                    if on_delta is not None:
+                        on_delta("半截译文")
+                    raise RuntimeError("mid-stream disconnect")
+                if text == "empty_output":
+                    return "   "
+                return f"T:{text}"
+
+        partials: list[tuple[int, str]] = []
+        finals: list[tuple[int, str]] = []
+        stage = TranslationStage(
+            TranslateConfig(target_language="中文"),
+            on_translation=lambda t: finals.append((t.seq, t.text)),
+            report=lambda *_a: None,
+            translator_factory=lambda _c: FastAndFailingTranslator(),
+            on_partial=lambda t: partials.append((t.seq, t.text)),
+        )
+        stage._RETRY_DELAY = 0.005
+        stage.start()
+        try:
+            for seq in range(1, 31):
+                stage.submit(Utterance(seq, f"u{seq}", "en", float(seq), float(seq) + 0.5))
+            stage.submit(Utterance(31, "partial_fail", "en", 31.0, 31.5))
+            stage.submit(Utterance(32, "empty_output", "en", 32.0, 32.5))
+            stage.submit(Utterance(33, "after_failures", "en", 33.0, 33.5))
+            self.assertTrue(stage.stop())
+        finally:
+            if not stage.stopped:
+                stage.stop()
+
+        # Watermark must drain completely with zero leak and no empty strings in history.
+        self.assertEqual(len(stage._pending_order), 0)
+        self.assertEqual(len(stage._completed), 0)
+        self.assertEqual(
+            [h[1] for h in stage._history_snapshot()],
+            ["u29", "u30", "after_failures"],
+        )
+        # Failed stream that emitted a partial must emit "" to clear stuck streaming state.
+        seq31_partials = [txt for seq, txt in partials if seq == 31]
+        self.assertGreaterEqual(len(seq31_partials), 2)
+        self.assertEqual(seq31_partials[0], "半截译文")
+        self.assertEqual(seq31_partials[-1], "")
+
 
 class SubtitleBufferAndClickThroughTests(unittest.TestCase):
     def test_subtitle_buffer_draft_and_streaming_states(self):
@@ -398,6 +689,117 @@ class SubtitleBufferAndClickThroughTests(unittest.TestCase):
         buf.translate(1, "你好直播间")
         self.assertEqual(buf.rows()[0]["translation"], "你好直播间")
         self.assertFalse(buf.rows()[0]["streaming"])
+
+        # Empty partial clears stuck streaming flag & partial text; clear_streaming resets all rows.
+        buf.translate_partial(1, "半句")
+        self.assertTrue(buf.rows()[0]["streaming"])
+        buf.translate_partial(1, "")
+        self.assertEqual(buf.rows()[0]["translation"], "")
+        self.assertFalse(buf.rows()[0]["streaming"])
+        buf.translate_partial(1, "流式")
+        buf.clear_streaming()
+        self.assertFalse(buf.rows()[0]["streaming"])
+
+    def test_controller_draft_pause_guard_startup_sync_and_click_through_rollback(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg = AppConfig()
+            cfg.subtitle.click_through = True
+            loop = Loop()
+            changes = []
+            controller = AppController(
+                cfg, cfg_path, loop=loop, on_change=lambda: changes.append(1)
+            )
+            try:
+                controller.startup()
+                self.assertGreaterEqual(len(changes), 1)
+                # Non-empty draft ignored when not running.
+                controller._runtime_event(
+                    controller._generation,
+                    {"kind": "draft", "original": "stale", "language": "en"},
+                )
+                self.assertEqual(controller.subtitles.rows(), [])
+                # Failed event clears active draft & streaming flag.
+                controller._state = "running"
+                controller.subtitles.add(1, "hello", "en")
+                controller.subtitles.translate_partial(1, "你")
+                controller.subtitles.set_draft("speaking", "en")
+                controller._runtime_event(controller._generation, {"kind": "failed"})
+                self.assertEqual(len(controller.subtitles.rows()), 1)
+                self.assertFalse(controller.subtitles.rows()[0]["streaming"])
+                # Save failure rolls back persisted click-through snapshot on discard.
+                with mock.patch.object(AppConfig, "save", side_effect=PermissionError):
+                    controller.toggleClickThrough()
+                self.assertFalse(controller.subtitleClickThrough)
+                self.assertTrue(controller.settings.dirty)
+                controller.discardSettings()
+                self.assertTrue(controller.subtitleClickThrough)
+            finally:
+                controller.close()
+
+    def test_model_manager_forwards_language_and_v02_config_migrates_cleanly(self):
+        from livetrans.app.models import ModelManager
+
+        seen_headers: list[dict] = []
+
+        class LangWorker:
+            def __init__(self, runtime):
+                self.runtime = runtime
+
+            def start(self):
+                pass
+
+            def request(self, header, timeout=None, on_progress=None):
+                seen_headers.append(dict(header))
+                if header["op"] == "download":
+                    return {"type": "downloaded"}
+                lang = header.get("language")
+                rec = "small" if lang == "de" else "sensevoice-small"
+                return {
+                    "type": "models",
+                    "dir": "/models",
+                    "writable": True,
+                    "recommended": rec,
+                    "auto": "",
+                    "installed": [],
+                }
+
+            def stop(self):
+                pass
+
+            def kill(self):
+                pass
+
+        loop = Loop()
+        mgr = ModelManager(loop, worker_factory=LangWorker)
+        mgr.refresh("", language="de")
+        deadline = time.monotonic() + 3.0
+        while mgr.busy and time.monotonic() < deadline:
+            loop.process_pending(0.01)
+            time.sleep(0.01)
+        self.assertEqual(seen_headers[-1].get("language"), "de")
+        self.assertEqual(mgr.recommended, "small")
+
+        mgr.refresh("", language="auto")
+        deadline = time.monotonic() + 3.0
+        while mgr.busy and time.monotonic() < deadline:
+            loop.process_pending(0.01)
+            time.sleep(0.01)
+        self.assertNotIn("language", seen_headers[-1])
+        self.assertEqual(mgr.recommended, "sensevoice-small")
+
+        # Legacy v0.2.0 config without v0.3 fields loads cleanly with safe defaults.
+        v02 = AppConfig.from_dict({
+            "vad_silence_ms": 500,
+            "vad_max_segment_s": 8.0,
+            "asr": {"backend": "local", "model": "auto", "device": "auto", "language": "auto"},
+            "subtitle": {"font_size": 22, "max_lines": 3, "show_original": True},
+        })
+        self.assertTrue(v02.asr.live_draft)
+        self.assertEqual(v02.asr.hotwords, "")
+        self.assertFalse(v02.subtitle.click_through)
+        self.assertEqual(v02.vad_silence_ms, 500)
+        self.assertEqual(v02.vad_max_segment_s, 8.0)
 
     def test_toggle_click_through_preserves_unsaved_draft_edits(self):
         with tempfile.TemporaryDirectory() as td:

@@ -113,7 +113,7 @@ Both local and cloud use the OpenAI-compatible API — only Base URL / key / mod
 
 ## Benchmarks (CPU 1× real-time replay)
 
-Measured on Apple M2 (CPU only, no discrete GPU) over real 16 kHz human speech (46s continuous monologue + 47s rapid low-volume turns) and a 30s pure non-speech BGM trap with calibrated local Ollama 7B latency (0.65s TTFT / 22 tok/s). Reproduce on your own machine with `scripts/bench_pipeline.py`:
+Measured on Apple M2 (CPU only, no discrete GPU) over real 16 kHz human speech (46s continuous monologue + 47s rapid low-volume turns) and a 30s pure non-speech BGM trap with calibrated local Ollama 7B latency (0.65s TTFT / 22 tok/s). Reproduce the local VAD + ASR latency, RTF, live draft, and non-speech hallucination gate benchmarks on your own machine with `scripts/bench_pipeline.py`:
 
 | Metric (default `language="auto"`) | v0.2.0 (`whisper small` CPU) | v0.3 (`sensevoice-small` ONNX + Draft + SSE) | Delta |
 |---|---:|---:|---:|

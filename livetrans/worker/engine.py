@@ -6,6 +6,7 @@ faster-whisper (or onnxruntime for SenseVoice).
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 from pathlib import Path
@@ -45,6 +46,8 @@ def filter_whisper_segments(segments) -> str:
         nsp = float(getattr(seg, "no_speech_prob", 0.0))
         lp = float(getattr(seg, "avg_logprob", 0.0))
         cr = float(getattr(seg, "compression_ratio", 0.0))
+        if not (math.isfinite(nsp) and math.isfinite(lp) and math.isfinite(cr)):
+            continue
         if nsp > NO_SPEECH_PROB_MAX or lp < AVG_LOGPROB_MIN or cr > COMPRESSION_RATIO_MAX:
             continue
         text = getattr(seg, "text", "")
@@ -101,12 +104,11 @@ class WhisperEngine:
         self.device = "cpu"
 
     def _build_prompt(self, lang: str) -> str | None:
-        parts: list[str] = []
-        if self._hotwords:
-            parts.append(self._hotwords)
+        # Keep hotwords strictly in the dedicated ``hotwords`` option; faster-whisper
+        # concatenates both hotwords and initial_prompt after <|startofprev|>.
         if self._last_prompt and self._last_prompt_lang == lang:
-            parts.append(self._last_prompt)
-        return " ".join(parts) if parts else None
+            return self._last_prompt
+        return None
 
     def _apply_hysteresis(
         self,
@@ -140,9 +142,12 @@ class WhisperEngine:
                         lang, lang_prob = self._confirmed_lang, conf_p
                 else:
                     lang, lang_prob = self._confirmed_lang, conf_p
-        elif update_state and raw_prob >= 0.65:
-            self._confirmed_lang = raw_lang
-            self._pending_flip = None
+        elif update_state:
+            if raw_lang == self._confirmed_lang:
+                self._pending_flip = None
+            elif raw_prob >= 0.65:
+                self._confirmed_lang = raw_lang
+                self._pending_flip = None
         return lang, lang_prob
 
     def _transcribe_single_pass_auto(
@@ -153,7 +158,7 @@ class WhisperEngine:
     ) -> tuple[list, str, float]:
         """Encode 30s Mel features ONCE and reuse encoder_output for both lang-ID and decode."""
         from faster_whisper.tokenizer import Tokenizer
-        from faster_whisper.transcribe import TranscriptionOptions
+        from faster_whisper.transcribe import TranscriptionOptions, get_suppressed_tokens
 
         features = self._model.feature_extractor(audio)
         nb_max = self._model.feature_extractor.nb_max_frames
@@ -169,45 +174,63 @@ class WhisperEngine:
             lang, lang_prob = self._apply_hysteresis(lang_probs, update_state=update_state)
 
         prompt = self._build_prompt(lang)
-        tokenizer = Tokenizer(
-            self._model.hf_tokenizer,
-            self._model.model.is_multilingual,
-            task="transcribe",
-            language=lang,
-        )
-        options = TranscriptionOptions(
-            beam_size=1,
-            best_of=1,
-            patience=1.0,
-            length_penalty=1.0,
-            repetition_penalty=1.0,
-            no_repeat_ngram_size=0,
-            log_prob_threshold=AVG_LOGPROB_MIN,
-            no_speech_threshold=NO_SPEECH_PROB_MAX,
-            compression_ratio_threshold=COMPRESSION_RATIO_MAX,
-            condition_on_previous_text=False,
-            prompt_reset_on_temperature=0.5,
-            temperatures=[0.0],
-            initial_prompt=prompt,
-            prefix=None,
-            suppress_blank=True,
-            suppress_tokens=[-1],
-            without_timestamps=True,
-            max_initial_timestamp=1.0,
-            word_timestamps=False,
-            prepend_punctuations="\"'“¿([{-",
-            append_punctuations="\"'.。,，!！?？:：”)]}、",
-            multilingual=False,
-            max_new_tokens=None,
-            clip_timestamps="0",
-            hallucination_silence_threshold=None,
-            hotwords=self._hotwords or None,
-        )
-        segs = list(
-            self._model.generate_segments(
-                features, tokenizer, options, log_progress=False, encoder_output=enc_out
+        try:
+            tokenizer = Tokenizer(
+                self._model.hf_tokenizer,
+                self._model.model.is_multilingual,
+                task="transcribe",
+                language=lang,
             )
-        )
+            options = TranscriptionOptions(
+                beam_size=1,
+                best_of=1,
+                patience=1.0,
+                length_penalty=1.0,
+                repetition_penalty=1.0,
+                no_repeat_ngram_size=0,
+                log_prob_threshold=AVG_LOGPROB_MIN,
+                no_speech_threshold=NO_SPEECH_PROB_MAX,
+                compression_ratio_threshold=COMPRESSION_RATIO_MAX,
+                condition_on_previous_text=False,
+                prompt_reset_on_temperature=0.5,
+                temperatures=[0.0],
+                initial_prompt=prompt,
+                prefix=None,
+                suppress_blank=True,
+                suppress_tokens=get_suppressed_tokens(tokenizer, [-1]),
+                without_timestamps=True,
+                max_initial_timestamp=1.0,
+                word_timestamps=False,
+                prepend_punctuations="\"'“¿([{-",
+                append_punctuations="\"'.。,，!！?？:：”)]}、",
+                multilingual=False,
+                max_new_tokens=None,
+                clip_timestamps=[0.0],
+                hallucination_silence_threshold=None,
+                hotwords=self._hotwords or None,
+            )
+            segs = list(
+                self._model.generate_segments(
+                    features, tokenizer, options, log_progress=False, encoder_output=enc_out
+                )
+            )
+        except (TypeError, AttributeError):
+            # External faster-whisper version with a different internal TranscriptionOptions API.
+            segments_iter, _info = self._model.transcribe(
+                audio,
+                language=lang,
+                beam_size=1,
+                best_of=1,
+                temperature=0.0,
+                log_prob_threshold=AVG_LOGPROB_MIN,
+                no_speech_threshold=NO_SPEECH_PROB_MAX,
+                compression_ratio_threshold=COMPRESSION_RATIO_MAX,
+                condition_on_previous_text=False,
+                without_timestamps=True,
+                initial_prompt=prompt,
+                hotwords=self._hotwords or None,
+            )
+            segs = list(segments_iter)
         return segs, lang, lang_prob
 
     def transcribe(
@@ -218,18 +241,31 @@ class WhisperEngine:
         draft: bool = False,
     ) -> tuple[str, str]:
         """audio: float32 mono @16kHz. Returns ``(language, text)``."""
+        wav = np.nan_to_num(
+            np.asarray(audio, dtype=np.float32).reshape(-1),
+            nan=0.0,
+            posinf=1.0,
+            neginf=-1.0,
+        )
+        if len(wav) < 400:
+            return (language or ""), ""
         update_state = not draft
         try:
             if language is None:
                 segs, lang, lang_prob = self._transcribe_single_pass_auto(
-                    audio, update_state=update_state
+                    wav, update_state=update_state
                 )
             else:
                 prompt = self._build_prompt(language)
                 segments_iter, info = self._model.transcribe(
-                    audio,
+                    wav,
                     language=language,
                     beam_size=1,
+                    best_of=1,
+                    temperature=0.0,
+                    log_prob_threshold=AVG_LOGPROB_MIN,
+                    no_speech_threshold=NO_SPEECH_PROB_MAX,
+                    compression_ratio_threshold=COMPRESSION_RATIO_MAX,
                     condition_on_previous_text=False,
                     without_timestamps=True,
                     initial_prompt=prompt,
@@ -255,7 +291,7 @@ class WhisperEngine:
             ):
                 log.warning("%s 推理失败，回退 CPU int8: %s", self.device.upper(), e)
                 self._fallback_to_cpu()
-                return self.transcribe(audio, language, draft=draft)
+                return self.transcribe(wav, language, draft=draft)
             raise
 
 
@@ -270,7 +306,11 @@ def load_engine(
 ):
     """Select and load either SenseVoiceEngine (ONNX) or WhisperEngine (CTranslate2)."""
     path, name, dev, compute = select(model, device, cuda, root, language=language)
-    if is_sensevoice(name) or (path / "model.int8.onnx").is_file():
+    if (
+        is_sensevoice(name)
+        or (path / "model.int8.onnx").is_file()
+        or (path / "model.onnx").is_file()
+    ):
         from .sensevoice import SenseVoiceEngine
 
         return SenseVoiceEngine(path, model_name=name)

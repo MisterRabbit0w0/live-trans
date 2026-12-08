@@ -18,6 +18,12 @@ log = logging.getLogger(__name__)
 
 LIST_TIMEOUT = 60.0
 FRAME_TIMEOUT = 5 * 60.0  # no progress for this long means the download is stuck
+_UNSET = object()
+
+
+def _normalize_language(language: str | None) -> str | None:
+    lang = (language or "").strip().lower()
+    return None if not lang or lang == "auto" else lang
 
 
 def size_label(size: float) -> str:
@@ -34,6 +40,7 @@ class ModelManager:
         self._factory = worker_factory
         self._state = "idle"  # idle | loading | downloading | deleting
         self._runtime = ""
+        self._language: str | None = None
         self._listing: dict = {}
         self._error = ""
         self._target = ""
@@ -110,22 +117,34 @@ class ModelManager:
     def isInstalled(self, name):
         return any(m["name"] == name for m in self._listing.get("installed", []))
 
-    def refresh(self, runtime):
+    def _models_request(self, runtime: str, language: str | None) -> dict:
+        req: dict = {"op": "models", "cuda": cuda_allowed(runtime)}
+        if language is not None:
+            req["language"] = language
+        return req
+
+    def refresh(self, runtime, language=_UNSET):
         if self.busy:
             return
+        if language is not _UNSET:
+            self._language = _normalize_language(language)
         self._begin("loading", runtime, "")
-        self._run("models", {"op": "models", "cuda": cuda_allowed(runtime)}, LIST_TIMEOUT)
+        self._run("models", self._models_request(runtime, self._language), LIST_TIMEOUT)
 
-    def download(self, runtime, name):
+    def download(self, runtime, name, language=_UNSET):
         name = name.strip()
         if self.busy or not name:
             return
+        if language is not _UNSET:
+            self._language = _normalize_language(language)
         self._begin("downloading", runtime, name)
         self._run("download", {"op": "download", "model": name}, FRAME_TIMEOUT)
 
-    def remove(self, runtime, name):
+    def remove(self, runtime, name, language=_UNSET):
         if self.busy:
             return
+        if language is not _UNSET:
+            self._language = _normalize_language(language)
         self._begin("deleting", runtime, name)
         self._run("delete", {"op": "delete", "model": name}, LIST_TIMEOUT)
 
@@ -152,6 +171,7 @@ class ModelManager:
 
     def _run(self, operation, request, timeout):
         runtime = self._runtime
+        language = self._language
 
         def work():
             worker = self._factory(runtime)
@@ -164,7 +184,7 @@ class ModelManager:
                                                         float(done), float(total))))
                 if operation != "models":
                     # Show the environment's contents after every change.
-                    result = worker.request({"op": "models", "cuda": cuda_allowed(runtime)},
+                    result = worker.request(self._models_request(runtime, language),
                                             timeout=LIST_TIMEOUT)
             except (WorkerError, OSError) as error:
                 log.warning("模型操作 %s 失败 (%s)", operation, type(error).__name__)

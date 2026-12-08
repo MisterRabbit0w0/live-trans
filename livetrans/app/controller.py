@@ -54,6 +54,7 @@ class AppController:
         self._restarting = False
         self._quitting = False
         self._font_save_previous: int | None = None
+        self._click_through_save_previous: bool | None = None
         self._devices = [self._default_device()]
         self._processes = []
         self._refreshing = False
@@ -185,7 +186,7 @@ class AppController:
     def sourceLanguageLabel(self):
         return {
             "auto": "自动检测", "en": "英语", "ja": "日语", "ko": "韩语",
-            "zh": "中文", "ru": "俄语", "es": "西班牙语", "fr": "法语",
+            "zh": "中文", "yue": "粤语", "ru": "俄语", "es": "西班牙语", "fr": "法语",
             "de": "德语",
         }.get(self.cfg.asr.language, self.cfg.asr.language or "自动检测")
 
@@ -245,6 +246,9 @@ class AppController:
             self._emit("showRequested")
         if self.cfg.ui.auto_translate:
             self.start()
+        # Always push initial authoritative state so tray labels and saved
+        # click-through preference sync immediately on startup.
+        self._changed()
 
     def showControlCenter(self):
         self._emit("showRequested")
@@ -295,12 +299,15 @@ class AppController:
     def toggleClickThrough(self):
         new_val = not bool(getattr(self.cfg.subtitle, "click_through", False))
         self.cfg.subtitle.click_through = new_val
-        self.settings.sync_click_through(new_val)
-        self._changed()
+        previous_saved = self.settings.sync_click_through(new_val)
         try:
             self.cfg.save(self._path)
         except OSError:
-            pass
+            self.settings.restore_click_through_snapshot(previous_saved)
+            self._click_through_save_previous = previous_saved
+            self._message("穿透状态已切换，但暂时无法保存到配置文件。", True)
+        else:
+            self._click_through_save_previous = None
     def toggleTranslation(self):
         new_val = not getattr(self.cfg.translate, "enabled", True)
         self.cfg.translate.enabled = new_val
@@ -348,6 +355,7 @@ class AppController:
         was_active = self._state in ("running", "paused")
         self.cfg = candidate
         self._font_save_previous = None
+        self._click_through_save_previous = None
         self.settings.commit(candidate)
         self.subtitles.set_limit(candidate.subtitle.max_lines)
         self._emit("configApplied")
@@ -377,9 +385,16 @@ class AppController:
 
     def discardSettings(self):
         self.settings.discard()
+        restored = False
         if self._font_save_previous is not None:
             self.cfg.subtitle.font_size = self._font_save_previous
             self._font_save_previous = None
+            restored = True
+        if self._click_through_save_previous is not None:
+            self.cfg.subtitle.click_through = self._click_through_save_previous
+            self._click_through_save_previous = None
+            restored = True
+        if restored:
             self._changed()
 
     def dismissNotice(self):
@@ -394,7 +409,10 @@ class AppController:
             return
         kind = event["kind"]
         if kind == "draft":
-            self.subtitles.set_draft(event.get("original", ""), event.get("language", ""))
+            original = event.get("original", "")
+            if original and self._state != "running":
+                return
+            self.subtitles.set_draft(original, event.get("language", ""))
             return
         if kind == "entry":
             self.subtitles.add(event["id"], event["original"], event["language"])
@@ -407,6 +425,8 @@ class AppController:
             return
         if kind == "stage":
             stage, error = event["stage"], event.get("error")
+            if stage == "translate" and event["status"] == "off":
+                self.subtitles.clear_streaming()
             if self._stages.get(stage) == event["status"] \
                     and self._stage_errors.get(stage) == error:
                 return
@@ -422,11 +442,14 @@ class AppController:
             self._state = "idle"
             self._subtitle_visible = False
             self.subtitles.clear_draft()
+            self.subtitles.clear_streaming()
             if self._quitting:
                 self._emit("quitReady")
         elif kind == "failed":
             self._state = "error"
             self._quitting = False
+            self.subtitles.clear_draft()
+            self.subtitles.clear_streaming()
             prefix = "设置已保存，启动失败。" if self._restarting else "操作未完成。"
             if event.get("reason") == "shutdown_pending":
                 detail = "上一会话仍在停止，尚未启动新会话。请稍后重试。"

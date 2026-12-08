@@ -79,7 +79,7 @@
     background: currentColor;
     opacity: 0.72;
   }
-  :global(html[data-motion="reduced"]) .caret {
+  :global(html[data-motion="reduce"]) .caret {
     display: none;
   }
   @media (prefers-reduced-motion: reduce) {

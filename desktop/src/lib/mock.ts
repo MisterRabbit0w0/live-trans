@@ -157,7 +157,11 @@ function setRuntime(next: CoreState["app"]["state"]) {
   emitState();
 }
 
-function refreshModels() {
+const SENSEVOICE_LANGS = new Set(["", "auto", "zh", "en", "ja", "ko", "yue"]);
+
+function refreshModels(language = "") {
+  const lang = language.trim().toLowerCase();
+  const preferred = SENSEVOICE_LANGS.has(lang) ? "sensevoice-small" : "small";
   state.models.state = "loading";
   state.models.busy = true;
   emitState();
@@ -166,8 +170,8 @@ function refreshModels() {
     state.models.busy = false;
     state.models.directory = "D:\\LiveTrans\\runtime\\models";
     state.models.writable = true;
-    state.models.recommended = "sensevoice-small";
-    state.models.autoModel = "sensevoice-small";
+    state.models.recommended = preferred;
+    state.models.autoModel = preferred;
     state.models.installed = [
       { name: "sensevoice-small", size: "239 MB" },
       { name: "small", size: "466 MB" },
@@ -254,6 +258,7 @@ const METHODS: Record<
     state.app.committed.subtitle.click_through = next;
     (state.settings.draft.subtitle as Record<string, unknown>).click_through =
       next;
+    recomputeDirty();
     emitState();
     return null;
   },
@@ -261,6 +266,9 @@ const METHODS: Record<
     state.app.committed = stripSecrets(
       state.settings.draft,
     ) as unknown as CoreState["app"]["committed"];
+    state.app.subtitleClickThrough = Boolean(
+      state.app.committed.subtitle.click_through,
+    );
     state.settings.dirty = false;
     emitState();
     return null;
@@ -315,8 +323,8 @@ const METHODS: Record<
     emitState();
     return null;
   },
-  "models.refresh": () => {
-    refreshModels();
+  "models.refresh": (p) => {
+    refreshModels(String(p.language ?? ""));
     return null;
   },
   "models.download": (p) => {

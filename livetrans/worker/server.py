@@ -48,12 +48,14 @@ def _call_factory(engine_factory, model, device, cuda, language, hotwords):
     return engine_factory(model, device, cuda, **kwargs)
 
 
-def _call_transcribe(engine, audio, language, draft: bool):
-    params = inspect.signature(engine.transcribe).parameters
-    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    if has_varkw or "draft" in params:
-        return engine.transcribe(audio, language, draft=draft)
-    return engine.transcribe(audio, language)
+def _supports_draft_kwarg(engine) -> bool:
+    try:
+        params = inspect.signature(engine.transcribe).parameters
+    except (TypeError, ValueError):
+        return False
+    return "draft" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def _claim_stdio():
@@ -72,6 +74,8 @@ def serve(stdin, stdout, engine_factory=_default_engine, models=None) -> int:
     if models is None:
         from . import models
     engine = None
+    engine_supports_draft = False
+    last_device = None
     lock = threading.Lock()  # progress frames come from the download's reporter thread
 
     def send(header):
@@ -100,6 +104,8 @@ def serve(stdin, stdout, engine_factory=_default_engine, models=None) -> int:
                     request.get("language"),
                     str(request.get("hotwords") or ""),
                 )
+                engine_supports_draft = _supports_draft_kwarg(engine)
+                last_device = engine.device
                 reply.update(type="loaded", model=engine.model_name, device=engine.device)
                 if getattr(engine, "supports_live_draft", False):
                     reply["fast_streaming"] = True
@@ -109,10 +115,17 @@ def serve(stdin, stdout, engine_factory=_default_engine, models=None) -> int:
                 if engine is None:
                     raise RuntimeError("model not loaded")
                 audio = np.frombuffer(payload, dtype=np.float32)
-                language, text = _call_transcribe(
-                    engine, audio, request.get("language"), bool(request.get("draft", False))
-                )
+                if engine_supports_draft:
+                    language, text = engine.transcribe(
+                        audio, request.get("language"), draft=bool(request.get("draft", False))
+                    )
+                else:
+                    language, text = engine.transcribe(audio, request.get("language"))
                 reply.update(type="result", language=language, text=text)
+                if engine.device != last_device:
+                    last_device = engine.device
+                    reply["device"] = engine.device
+                    reply["fast_streaming"] = bool(getattr(engine, "supports_live_draft", False))
             elif op == "models":
                 reply.update(
                     type="models",

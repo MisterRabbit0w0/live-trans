@@ -108,12 +108,15 @@ class TranslationStage:
             )
             self._on_translation(Translation(utterance.seq, utterance.text))
             return True
-        try:
-            self._queue.put_nowait(utterance)
-        except queue.Full:
-            log.warning("翻译处理不及，丢弃一句")
-        else:
-            self._register_submission(utterance)
+        # Register and enqueue atomically under _history_lock so a worker cannot
+        # pop and complete the utterance before it exists in _pending_order.
+        with self._history_lock:
+            try:
+                self._queue.put_nowait(utterance)
+            except queue.Full:
+                log.warning("翻译处理不及，丢弃一句")
+            else:
+                self._register_submission_locked(utterance)
         return True
 
     def drain(self) -> list[Utterance]:
@@ -148,16 +151,19 @@ class TranslationStage:
     def wait_stopped(self, timeout):
         return self._cleanup.wait(timeout)
 
+    def _register_submission_locked(self, utterance: Utterance) -> None:
+        if self._last_submitted_seq is not None:
+            self._prev_seq_of[utterance.seq] = self._last_submitted_seq
+        self._last_submitted_seq = utterance.seq
+        self._pending_order.append(utterance.seq)
+        self._submitted[utterance.seq] = (utterance.language, utterance.text)
+        while len(self._submitted) > self._SUBMITTED_MAX:
+            old_seq, _ = self._submitted.popitem(last=False)
+            self._prev_seq_of.pop(old_seq, None)
+
     def _register_submission(self, utterance: Utterance) -> None:
         with self._history_lock:
-            if self._last_submitted_seq is not None:
-                self._prev_seq_of[utterance.seq] = self._last_submitted_seq
-            self._last_submitted_seq = utterance.seq
-            self._pending_order.append(utterance.seq)
-            self._submitted[utterance.seq] = (utterance.language, utterance.text)
-            while len(self._submitted) > self._SUBMITTED_MAX:
-                old_seq, _ = self._submitted.popitem(last=False)
-                self._prev_seq_of.pop(old_seq, None)
+            self._register_submission_locked(utterance)
 
     def _context_for(self, seq: int) -> tuple[TranslationHistory, tuple[str, str] | None]:
         with self._history_lock:
@@ -225,14 +231,16 @@ class TranslationStage:
             history, inflight_prev = self._context_for(utterance.seq)
             text = None
             last_partial_t = 0.0
+            emitted_partial = False
 
             def emit_partial(partial_text: str, seq=utterance.seq):
-                nonlocal last_partial_t
+                nonlocal last_partial_t, emitted_partial
                 if self._on_partial is None or self._cancel.is_set():
                     return
                 now = time.monotonic()
-                if now - last_partial_t >= self._PARTIAL_INTERVAL_S:
+                if not partial_text or now - last_partial_t >= self._PARTIAL_INTERVAL_S:
                     last_partial_t = now
+                    emitted_partial = bool(partial_text)
                     self._on_partial(Translation(seq, partial_text))
 
             use_stream = (
@@ -242,7 +250,7 @@ class TranslationStage:
             for attempt in range(2):
                 try:
                     if use_stream:
-                        text = self._translator.translate_stream(
+                        candidate = self._translator.translate_stream(
                             utterance.text,
                             source_language=utterance.language,
                             history=history,
@@ -250,11 +258,15 @@ class TranslationStage:
                             inflight_prev=inflight_prev,
                         )
                     else:
-                        text = self._translator.translate(
+                        candidate = self._translator.translate(
                             utterance.text,
                             source_language=utterance.language,
                             history=history,
                         )
+                    cleaned = (candidate or "").strip()
+                    if not cleaned:
+                        raise ValueError("empty translation")
+                    text = cleaned
                     break
                 except Exception as error:
                     if attempt == 0 and not self._cancel.is_set():
@@ -264,6 +276,8 @@ class TranslationStage:
                     self._report("translate", "error", type(error).__name__)
             if text is None:
                 self._complete_ordered(utterance.seq, utterance.language, utterance.text, None)
+                if emitted_partial and self._on_partial is not None:
+                    self._on_partial(Translation(utterance.seq, ""))
                 continue
             self._complete_ordered(utterance.seq, utterance.language, utterance.text, text)
             self._report("translate", "ready")

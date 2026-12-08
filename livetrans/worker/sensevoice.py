@@ -21,11 +21,13 @@ SUPPORTED_LANGUAGES = frozenset({"auto", "zh", "en", "ja", "ko", "yue"})
 
 _SPECIAL_TAG_RE = re.compile(r"<\|([^|]+)\|>")
 # SentencePiece encodes token boundaries with U+2581; replacing it with a space
-# breaks CJK/Kana/Hangul runs unless adjacent CJK spaces are collapsed back.
-_CJK_CLASS = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af"
-_CJK_SPACE_RE = re.compile(rf"(?<=[{_CJK_CLASS}])\s+(?=[{_CJK_CLASS}])")
+# breaks Hanzi/Kana runs unless adjacent spaces are collapsed back.
+# Korean Hangul (\uac00-\ud7af) uses genuine word spaces (띄어쓰기), so keep them!
+_CJK_NO_SPACE_CLASS = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+_CJK_WORD_CLASS = _CJK_NO_SPACE_CLASS + r"\uac00-\ud7af"
+_CJK_SPACE_RE = re.compile(rf"(?<=[{_CJK_NO_SPACE_CLASS}])\s+(?=[{_CJK_NO_SPACE_CLASS}])")
 _CJK_PUNCT_SPACE_RE = re.compile(r"\s+([。、！？，．：；）】》」』])")
-_HAS_WORD_RE = re.compile(rf"[A-Za-z0-9{_CJK_CLASS}]")
+_HAS_WORD_RE = re.compile(rf"[A-Za-z0-9{_CJK_WORD_CLASS}]")
 
 _LANG_TAGS = frozenset({"zh", "en", "ja", "ko", "yue", "nospeech"})
 _EVENT_TAGS = frozenset({
@@ -81,7 +83,12 @@ def kaldi_fbank(
     mel_banks: np.ndarray | None = None,
 ) -> np.ndarray:
     """Kaldi-compatible 80-dim log-Mel filterbank (Hamming window, snip_edges=True)."""
-    wav = np.asarray(audio, dtype=np.float32)
+    wav = np.nan_to_num(
+        np.asarray(audio, dtype=np.float32).reshape(-1),
+        nan=0.0,
+        posinf=1.0,
+        neginf=-1.0,
+    )
     if scale_to_int16:
         wav = wav * 32768.0
     frame_len = int(round(sample_rate * frame_length_ms / 1000.0))
@@ -129,7 +136,7 @@ def apply_lfr(feats: np.ndarray, lfr_m: int = 7, lfr_n: int = 6) -> np.ndarray:
 
 
 def clean_cjk_spacing(text: str) -> str:
-    """Remove spurious SentencePiece spaces between CJK/Kana/Hangul characters."""
+    """Collapse spurious SentencePiece spaces in Hanzi/Kana while keeping Korean/Latin spaces."""
     text = _CJK_SPACE_RE.sub("", text)
     text = _CJK_PUNCT_SPACE_RE.sub(r"\1", text)
     return " ".join(text.split())
@@ -138,10 +145,12 @@ def clean_cjk_spacing(text: str) -> str:
 def _token_confidence(logits_row: np.ndarray, token_id: int) -> float:
     """Peak softmax probability of ``token_id`` on one CTC time step."""
     max_val = float(np.max(logits_row))
+    if not math.isfinite(max_val):
+        return 0.0
     shifted = logits_row - max_val
     # Stable softmax without allocating an unnecessary float64 copy.
     exp_sum = float(np.sum(np.exp(shifted, dtype=np.float32)))
-    if exp_sum <= 0.0:
+    if not math.isfinite(exp_sum) or exp_sum <= 0.0:
         return 0.0
     return float(math.exp(float(logits_row[token_id]) - max_val) / exp_sum)
 
@@ -153,15 +162,17 @@ def filter_sensevoice_output(
     mean_conf: float,
 ) -> str:
     """Suppress native non-speech / BGM hallucination stubs."""
-    if det_lang == "nospeech":
+    if det_lang == "nospeech" or not math.isfinite(mean_conf):
         return ""
     if not text or not _HAS_WORD_RE.search(text):
         return ""
     stripped = re.sub(r"[\s.,!?;:。，！？；：'\"`~…·-]+", "", text)
     if not stripped:
         return ""
-    # Native BGM / applause / laughter event tag with short or uncertain stub.
-    if event in _NON_SPEECH_EVENTS and (len(stripped) <= 3 or mean_conf < 0.55):
+    # Native BGM / applause / laughter event tag with uncertain or short low-confidence stub.
+    if event in _NON_SPEECH_EVENTS and (
+        mean_conf < 0.55 or (len(stripped) <= 3 and mean_conf < 0.85)
+    ):
         return ""
     # Single-character / 2-character noise clicks ("I.", "그.") with low confidence.
     if len(stripped) <= 2 and mean_conf < 0.52:
@@ -226,7 +237,8 @@ class SenseVoiceEngine:
             parts = line.rsplit(" ", 1)
             if len(parts) == 2:
                 self._tokens[int(parts[1])] = parts[0]
-        log.info("SenseVoice ONNX 已加载 (%s, cpu/int8)", model_path.name)
+        precision = "int8" if model_path.name == "model.int8.onnx" else "fp32"
+        log.info("SenseVoice ONNX 已加载 (%s, cpu/%s)", model_path.name, precision)
 
     def transcribe(
         self,

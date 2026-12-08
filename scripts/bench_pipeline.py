@@ -1,8 +1,8 @@
 """Reproducible latency, RTF, draft responsiveness, and hallucination benchmark for LiveTrans.
 
-Measures the real production pipeline (ConservativeAGC -> VadSegmenter -> ASR ->
-optional SSE Translation) on either a 16 kHz mono WAV file or a synthetic
-non-speech / BGM hallucination stress clip, and prints a Markdown summary table.
+Measures the real local ASR pipeline (ConservativeAGC -> VadSegmenter -> ASR)
+on either a 16 kHz mono 16-bit PCM WAV file or a synthetic non-speech / BGM
+hallucination stress clip, and prints a Markdown summary table.
 
 Usage:
     python scripts/bench_pipeline.py --wav clip.wav --model sensevoice-small --realtime
@@ -43,9 +43,10 @@ def _percentile(values: list[float], p: float) -> float:
 
 def load_wav_16k(path: Path) -> np.ndarray:
     with wave.open(str(path), "rb") as w:
-        if w.getframerate() != SAMPLE_RATE or w.getnchannels() != 1:
+        if w.getframerate() != SAMPLE_RATE or w.getnchannels() != 1 or w.getsampwidth() != 2:
             raise SystemExit(
-                f"需要 16kHz 单声道 WAV，实际为 {w.getframerate()}Hz / {w.getnchannels()}ch"
+                f"需要 16kHz 单声道 16-bit PCM WAV，实际为 "
+                f"{w.getframerate()}Hz / {w.getnchannels()}ch / {w.getsampwidth() * 8}-bit"
             )
         pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
     return pcm.astype(np.float32) / 32768.0
@@ -84,7 +85,6 @@ def benchmark_audio(
     draft_infers: list[float] = []
     draft_first_offsets: list[float] = []
     first_draft_for_cur: list[float | None] = [None]
-    seg_start_sample = [0]
     samples_fed = [0]
     t0 = time.perf_counter()
 
@@ -96,8 +96,10 @@ def benchmark_audio(
         dt = time.perf_counter() - ts
         draft_infers.append(dt)
         if text and first_draft_for_cur[0] is None:
+            # Anchor onset to the start of the active speech buffer rather than the prior segment.
+            onset_s = max(0.0, (samples_fed[0] - len(buf)) / SAMPLE_RATE)
             first_draft_for_cur[0] = (
-                (time.perf_counter() - t0) - seg_start_sample[0] / SAMPLE_RATE
+                (time.perf_counter() - t0) - onset_s
                 if realtime
                 else (len(buf) / SAMPLE_RATE + dt)
             )
@@ -116,7 +118,6 @@ def benchmark_audio(
             "text": text,
         })
         first_draft_for_cur[0] = None
-        seg_start_sample[0] = samples_fed[0]
 
     vad = VadSegmenter(
         on_segment=on_segment,

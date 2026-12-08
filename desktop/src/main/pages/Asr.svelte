@@ -21,6 +21,16 @@
 
   const backend = $derived(readString("asr.backend"));
   const local = $derived(backend === "local");
+  const selectedLanguage = $derived(readString("asr.language").trim() || "auto");
+  const selectedModel = $derived(readString("asr.model").trim());
+  const SENSEVOICE_LANGS = new Set(["auto", "zh", "en", "ja", "ko", "yue"]);
+  const sensevoiceLangMismatch = $derived(
+    local &&
+      (selectedModel.toLowerCase() === "sensevoice-small" ||
+        selectedModel.toLowerCase().includes("sensevoice") ||
+        selectedModel.toLowerCase().includes("sense-voice")) &&
+      !SENSEVOICE_LANGS.has(selectedLanguage),
+  );
 
   const BACKEND_OPTIONS = [
     { label: "本地识别", value: "local" },
@@ -32,6 +42,7 @@
     { label: "日语", value: "ja" },
     { label: "韩语", value: "ko" },
     { label: "中文", value: "zh" },
+    { label: "粤语", value: "yue" },
     { label: "俄语", value: "ru" },
     { label: "西班牙语", value: "es" },
     { label: "法语", value: "fr" },
@@ -49,7 +60,7 @@
   const DEVICE_OPTIONS = [
     { label: "自动", value: "auto" },
     { label: "NVIDIA GPU · CUDA", value: "cuda" },
-    { label: "Apple Silicon · MPS", value: "mps" },
+    { label: "Apple Silicon · MPS（仅 macOS）", value: "mps" },
     { label: "CPU", value: "cpu" },
   ];
 </script>
@@ -80,11 +91,16 @@
         label="本地模型"
         path="asr.model"
         editable
-        value={readString("asr.model")}
+        value={selectedModel}
         options={MODEL_OPTIONS}
         hint="自动模式：无 NVIDIA 独显时优先推荐 SenseVoice Small（纯 ONNX 极速低延迟），有独显时按显存选用 Whisper。模型只在点击下载时获取。"
         onchange={(v) => setValue("asr.model", v)}
       />
+      {#if sensevoiceLangMismatch}
+        <p class="warn">
+          SenseVoice Small 仅支持中/英/日/韩/粤语；当前源语言建议改为「自动选择」或 Whisper 模型（如 small）。
+        </p>
+      {/if}
     {:else}
       <TextField
         label="服务地址"
@@ -149,7 +165,7 @@
         label="热词 / 专有名词提示"
         path="asr.hotwords"
         value={readString("asr.hotwords")}
-        hint="可选：用逗号或空格列出人名、游戏名或术语（如 ComfyUI, Elden Ring），用于提升 Whisper 识别准确度。"
+        hint="可选：用逗号或空格列出人名、游戏名或术语（如 ComfyUI, Elden Ring），仅对本地 Whisper 与云端识别生效（SenseVoice 暂不使用热词）。"
         onchange={(v) => setValue("asr.hotwords", v)}
       />
       <NumberField
@@ -211,5 +227,10 @@
     display: flex;
     flex-direction: column;
     gap: 24px;
+  }
+  .warn {
+    margin: 0;
+    font-size: 12px;
+    color: var(--md-sys-color-error);
   }
 </style>

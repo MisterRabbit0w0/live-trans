@@ -85,7 +85,7 @@ live-trans/
 │   ├── asr/                       # 语音识别抽象与本地/云端客户端
 │   ├── translate/                 # 实时翻译抽象、并发队列与 OpenAI 兼容适配
 │   ├── record/                    # 会话持久化与 AI 会议纪要生成引擎
-│   ├── worker/                    # 独立 Whisper 模型运行时与进程帧协议
+│   ├── worker/                    # 独立模型运行时（SenseVoice ONNX / Whisper）与进程帧协议
 │   ├── session.py                 # 阶段串联与事件调度装配
 │   ├── transcriber.py             # 声音采集 → VAD → ASR 解耦流水线
 │   └── config.py                  # 配置模型与原子保存

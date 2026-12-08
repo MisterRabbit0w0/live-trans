@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from ..config import AppConfig
 from ..languages import TARGET_LANGUAGES
+from ..worker.models import is_sensevoice
 
 _ACCENT = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -92,6 +93,8 @@ def engine_config(cfg: AppConfig) -> dict:
     if cfg.asr.backend == "local":
         for key in ("cloud_base_url", "cloud_api_key", "cloud_model"):
             data["asr"].pop(key, None)
+        if is_sensevoice(cfg.asr.model):
+            data["asr"].pop("hotwords", None)
     else:
         for key in ("model", "device", "runtime", "live_draft"):
             data["asr"].pop(key, None)
@@ -204,4 +207,9 @@ class SettingsStore:
     def restore_font_snapshot(self, size: int):
         """Restore the persisted font snapshot after a failed direct save."""
         self._saved["subtitle"]["font_size"] = size
+        self.on_change()
+
+    def restore_click_through_snapshot(self, enabled: bool):
+        """Restore the persisted click-through snapshot after a failed direct save."""
+        self._saved["subtitle"]["click_through"] = enabled
         self.on_change()

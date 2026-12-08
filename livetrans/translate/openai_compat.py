@@ -54,18 +54,25 @@ class _ThinkStripper:
                 self._in_think = False
             else:
                 start = self._buf.find(self._OPEN)
+                close = self._buf.find(self._CLOSE)
+                if close != -1 and (start == -1 or close < start):
+                    # Prefilled-<think> templates emit reasoning followed only by </think>.
+                    self._out.clear()
+                    self._buf = self._buf[close + len(self._CLOSE) :]
+                    continue
                 if start != -1:
                     if start > 0:
                         self._out.append(self._buf[:start])
                     self._buf = self._buf[start + len(self._OPEN) :]
                     self._in_think = True
                     continue
-                # Hold back a possible prefix of "<think>" at the end of the buffer.
+                # Hold back a possible prefix of "<think>" or "</think>" at the buffer tail.
                 hold = 0
-                for n in range(min(len(self._buf), len(self._OPEN) - 1), 0, -1):
-                    if self._OPEN.startswith(self._buf[-n:]):
-                        hold = n
-                        break
+                for tag in (self._OPEN, self._CLOSE):
+                    for n in range(min(len(self._buf), len(tag) - 1), 0, -1):
+                        if tag.startswith(self._buf[-n:]):
+                            hold = max(hold, n)
+                            break
                 emit_len = len(self._buf) - hold
                 if emit_len > 0:
                     self._out.append(self._buf[:emit_len])
@@ -109,20 +116,23 @@ class OpenAICompatTranslator(Translator):
         inflight_prev: tuple[str, str] | None = None,
     ) -> list[dict]:
         user = f"[{source_language}] {text}" if source_language else text
-        messages: list[dict] = [{"role": "system", "content": self._system}]
+        system_content = self._system
+        if inflight_prev is not None:
+            # Keep strict system -> (user -> assistant)* -> user role alternation;
+            # many OpenAI-compat providers reject mid-conversation system messages.
+            prev_lang, prev_src = inflight_prev
+            prev_tag = f"[{prev_lang}] {prev_src}" if prev_lang else prev_src
+            system_content = (
+                f"{system_content}\n\n"
+                f"紧邻上一句原文（正在翻译中，仅供上下文衔接，不要翻译它）：{prev_tag}"
+            )
+        messages: list[dict] = [{"role": "system", "content": system_content}]
         # 上下文：把最近几句的原文/译文作为对话历史，帮助模型处理
         # 代词指代、术语一致性和被 VAD 切碎的半截句子。
         for hist_lang, hist_src, hist_dst in (history or [])[-3:]:
             hist_user = f"[{hist_lang}] {hist_src}" if hist_lang else hist_src
             messages.append({"role": "user", "content": hist_user})
             messages.append({"role": "assistant", "content": hist_dst})
-        if inflight_prev is not None:
-            prev_lang, prev_src = inflight_prev
-            prev_tag = f"[{prev_lang}] {prev_src}" if prev_lang else prev_src
-            messages.append({
-                "role": "system",
-                "content": f"紧邻上一句原文（正在翻译中，仅供上下文衔接，不要翻译它）：{prev_tag}",
-            })
         messages.append({"role": "user", "content": user})
         return messages
 
@@ -149,7 +159,7 @@ class OpenAICompatTranslator(Translator):
         messages = self._build_messages(text, source_language, history, inflight_prev=inflight_prev)
         body = self._build_body(messages, stream=False)
         resp = self._client.post(self._url, json=body)
-        if resp.status_code == 400 and "enable_thinking" in body:
+        if resp.status_code in (400, 422) and "enable_thinking" in body:
             # Retry this request even if another worker has already disabled the
             # option for future requests. Never serialize the network calls.
             with self._options_lock:
@@ -183,8 +193,10 @@ class OpenAICompatTranslator(Translator):
         for _ in range(2):
             stripper = _ThinkStripper()
             last_emitted = ""
+            saw_sse = False
+            non_sse_lines: list[str] = []
             with self._client.stream("POST", self._url, json=body) as resp:
-                if resp.status_code == 400 and "enable_thinking" in body:
+                if resp.status_code in (400, 422) and "enable_thinking" in body:
                     with self._options_lock:
                         self._extra_body = {}
                     body.pop("enable_thinking", None)
@@ -193,7 +205,10 @@ class OpenAICompatTranslator(Translator):
                 content_type = (resp.headers.get("content-type") or "").lower()
                 if "application/json" in content_type and "text/event-stream" not in content_type:
                     raw = resp.read()
-                    msg = json.loads(raw.decode("utf-8"))["choices"][0]["message"]
+                    payload_obj = json.loads(raw.decode("utf-8", errors="replace"))
+                    if isinstance(payload_obj, dict) and payload_obj.get("error"):
+                        raise RuntimeError(f"翻译接口返回错误: {payload_obj['error']}")
+                    msg = payload_obj["choices"][0]["message"]
                     content = msg.get("content") or ""
                     if "</think>" in content:
                         content = content.split("</think>", 1)[1]
@@ -203,8 +218,13 @@ class OpenAICompatTranslator(Translator):
                     return final
 
                 for line in resp.iter_lines():
-                    if not line or not line.startswith("data:"):
+                    if not line:
                         continue
+                    if not line.startswith("data:"):
+                        if not saw_sse:
+                            non_sse_lines.append(line)
+                        continue
+                    saw_sse = True
                     payload = line[5:].strip()
                     if payload == "[DONE]":
                         break
@@ -212,17 +232,48 @@ class OpenAICompatTranslator(Translator):
                         chunk = json.loads(payload)
                     except json.JSONDecodeError:
                         continue
-                    choices = chunk.get("choices") or []
-                    if not choices:
+                    if not isinstance(chunk, dict):
                         continue
-                    delta = choices[0].get("delta") or {}
+                    if chunk.get("error"):
+                        raise RuntimeError(f"翻译流式接口错误: {chunk['error']}")
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    first = choices[0]
+                    if not isinstance(first, dict):
+                        continue
+                    delta = first.get("delta")
+                    if not isinstance(delta, dict):
+                        continue
                     piece = delta.get("content")
                     if not piece:
                         continue
                     visible = stripper.feed(piece).lstrip()
-                    if on_delta is not None and visible and visible != last_emitted:
-                        last_emitted = visible
-                        on_delta(visible)
+                    if on_delta is not None and visible != last_emitted:
+                        if visible or last_emitted:
+                            last_emitted = visible
+                            on_delta(visible)
+                if not saw_sse and non_sse_lines:
+                    raw_body = "\n".join(non_sse_lines).strip()
+                    if raw_body.startswith("{"):
+                        payload_obj = json.loads(raw_body)
+                        if isinstance(payload_obj, dict):
+                            if payload_obj.get("error"):
+                                raise RuntimeError(f"翻译接口返回错误: {payload_obj['error']}")
+                            choices = payload_obj.get("choices")
+                            if (
+                                isinstance(choices, list)
+                                and choices
+                                and isinstance(choices[0], dict)
+                            ):
+                                msg = choices[0].get("message") or {}
+                                content = msg.get("content") or ""
+                                if "</think>" in content:
+                                    content = content.split("</think>", 1)[1]
+                                final = content.strip()
+                                if on_delta is not None and final:
+                                    on_delta(final)
+                                return final
                 return stripper.finish()
         raise RuntimeError("翻译流式请求重试耗尽")
 

@@ -55,12 +55,27 @@ class SubtitleBuffer:
     def translate_partial(self, entry_id, translation: str) -> None:
         for entry in self._rows:
             if entry["id"] == entry_id:
+                if not translation:
+                    if entry["translation"] or entry.get("streaming"):
+                        entry["translation"] = ""
+                        entry["streaming"] = False
+                        self.on_change()
+                    break
                 if entry["translation"] == translation and entry.get("streaming"):
                     return
                 entry["translation"] = translation
                 entry["streaming"] = True
                 self.on_change()
                 break
+
+    def clear_streaming(self) -> None:
+        changed = False
+        for entry in self._rows:
+            if entry.get("streaming"):
+                entry["streaming"] = False
+                changed = True
+        if changed:
+            self.on_change()
 
     def translate(self, entry_id, translation: str) -> None:
         for entry in self._rows:

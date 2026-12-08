@@ -110,7 +110,7 @@ LiveTrans 捕获系统音频，用流式 VAD 子句切分，经纯 ONNX 变长�
 
 ## 实测性能基准（CPU 端到端 1× 实时回放）
 
-以下数据在 Apple M2（纯 CPU，无独立 GPU）上通过真实 16 kHz 人声长独白（46s 无停顿连说）、急促轮换录音（47s）与 30s 纯非人声 BGM 陷阱，配合标定本地 Ollama 7B 延迟（TTFT 0.65s / 22 tok/s）实测得出，可用仓库内置基准脚本复现：
+以下数据在 Apple M2（纯 CPU，无独立 GPU）上通过真实 16 kHz 人声长独白（46s 无停顿连说）、急促轮换录音（47s）与 30s 纯非人声 BGM 陷阱，配合标定本地 Ollama 7B 延迟（TTFT 0.65s / 22 tok/s）实测得出；可用仓库内置的 `scripts/bench_pipeline.py` 在本机复现 VAD + ASR 延迟、RTF、实时草稿与非人声幻觉门控基准：
 
 | 指标（默认 `language="auto"`） | v0.2.0 (`whisper small` CPU) | v0.3 (`sensevoice-small` ONNX + 草稿 + SSE) | 变化 |
 |---|---:|---:|---:|

@@ -149,9 +149,11 @@ class Session:
     def set_paused(self, paused):
         if paused != self._transcriber.paused:
             self._record("mark", "paused" if paused else "resumed")
+        # Pause transcriber BEFORE clearing UI draft so an in-flight draft cannot
+        # emit after the clear event.
+        self._transcriber.set_paused(paused)
         if paused:
             self._emit("draft", original="", language="")
-        self._transcriber.set_paused(paused)
 
     @property
     def paused(self):
