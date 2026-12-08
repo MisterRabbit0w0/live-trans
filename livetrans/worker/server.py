@@ -20,6 +20,7 @@ went away) ends it.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import sys
@@ -30,10 +31,29 @@ from .protocol import PROTOCOL_VERSION, ProtocolError, read_frame, write_frame
 log = logging.getLogger("livetrans.worker")
 
 
-def _default_engine(model, device, cuda):
-    from .engine import WhisperEngine
+def _default_engine(model, device, cuda, *, language=None, hotwords=""):
+    from .engine import load_engine
 
-    return WhisperEngine(model, device, cuda=cuda)
+    return load_engine(model, device, cuda=cuda, language=language, hotwords=hotwords)
+
+
+def _call_factory(engine_factory, model, device, cuda, language, hotwords):
+    params = inspect.signature(engine_factory).parameters
+    kwargs = {}
+    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_varkw or "language" in params:
+        kwargs["language"] = language
+    if has_varkw or "hotwords" in params:
+        kwargs["hotwords"] = hotwords
+    return engine_factory(model, device, cuda, **kwargs)
+
+
+def _call_transcribe(engine, audio, language, draft: bool):
+    params = inspect.signature(engine.transcribe).parameters
+    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_varkw or "draft" in params:
+        return engine.transcribe(audio, language, draft=draft)
+    return engine.transcribe(audio, language)
 
 
 def _claim_stdio():
@@ -72,20 +92,35 @@ def serve(stdin, stdout, engine_factory=_default_engine, models=None) -> int:
                 return 0
             if op == "load":
                 engine = None  # release the previous model before loading another
-                engine = engine_factory(request.get("model", "auto"),
-                                        request.get("device", "auto"),
-                                        bool(request.get("cuda", True)))
+                engine = _call_factory(
+                    engine_factory,
+                    request.get("model", "auto"),
+                    request.get("device", "auto"),
+                    bool(request.get("cuda", True)),
+                    request.get("language"),
+                    str(request.get("hotwords") or ""),
+                )
                 reply.update(type="loaded", model=engine.model_name, device=engine.device)
+                if getattr(engine, "supports_live_draft", False):
+                    reply["fast_streaming"] = True
             elif op == "transcribe":
                 import numpy as np
 
                 if engine is None:
                     raise RuntimeError("model not loaded")
                 audio = np.frombuffer(payload, dtype=np.float32)
-                language, text = engine.transcribe(audio, request.get("language"))
+                language, text = _call_transcribe(
+                    engine, audio, request.get("language"), bool(request.get("draft", False))
+                )
                 reply.update(type="result", language=language, text=text)
             elif op == "models":
-                reply.update(type="models", **models.listing(bool(request.get("cuda", True))))
+                reply.update(
+                    type="models",
+                    **models.listing(
+                        bool(request.get("cuda", True)),
+                        language=request.get("language"),
+                    ),
+                )
             elif op == "download":
                 name, request_id = str(request.get("model", "")), reply["id"]
 

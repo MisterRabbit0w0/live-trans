@@ -322,7 +322,12 @@ impl Core {
                     .pointer("/app/subtitleVisible")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let click_through = params
+                    .pointer("/app/subtitleClickThrough")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if let Some(window) = self.app.get_webview_window("subtitle") {
+                    let _ = window.set_ignore_cursor_events(click_through);
                     // show() 不主动聚焦；窗口以 focusable(false) 创建。
                     if visible {
                         let _ = window.show();

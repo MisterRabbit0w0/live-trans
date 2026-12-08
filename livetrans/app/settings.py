@@ -39,7 +39,7 @@ def validate_config(cfg: AppConfig) -> dict[str, str]:
         required("asr.cloud_model", cfg.asr.cloud_model)
     elif cfg.asr.backend == "local":
         required("asr.model", cfg.asr.model)
-        if cfg.asr.device not in ("auto", "cuda", "cpu"):
+        if cfg.asr.device not in ("auto", "cuda", "mps", "cpu"):
             errors["asr.device"] = "请选择计算设备"
         if cfg.asr.runtime.strip():
             from ..worker.client import resolve_interpreter
@@ -91,10 +91,10 @@ def engine_config(cfg: AppConfig) -> dict:
         data.pop("audio_device")
     if cfg.asr.backend == "local":
         for key in ("cloud_base_url", "cloud_api_key", "cloud_model"):
-            data["asr"].pop(key)
+            data["asr"].pop(key, None)
     else:
-        for key in ("model", "device", "runtime"):
-            data["asr"].pop(key)
+        for key in ("model", "device", "runtime", "live_draft"):
+            data["asr"].pop(key, None)
     return {"transcribe": data, "translate": translate, "record": record}
 
 
@@ -189,6 +189,15 @@ class SettingsStore:
         self._draft["subtitle"]["font_size"] = size
         self._input_errors.pop("subtitle.font_size", None)
         self._errors.pop("subtitle.font_size", None)
+        self.on_change()
+        return previous_saved
+
+    def sync_click_through(self, enabled: bool) -> bool:
+        previous_saved = bool(self._saved["subtitle"].get("click_through", False))
+        self._saved["subtitle"]["click_through"] = enabled
+        self._draft["subtitle"]["click_through"] = enabled
+        self._input_errors.pop("subtitle.click_through", None)
+        self._errors.pop("subtitle.click_through", None)
         self.on_change()
         return previous_saved
 

@@ -23,9 +23,10 @@ def _to_wav_bytes(audio: np.ndarray, rate: int = 16000) -> bytes:
 
 
 class CloudWhisper(AsrEngine):
-    def __init__(self, base_url: str, api_key: str, model: str):
+    def __init__(self, base_url: str, api_key: str, model: str, *, prompt: str = ""):
         self._url = base_url.rstrip("/") + "/audio/transcriptions"
         self._model = model
+        self._prompt = prompt.strip()
         self._client = httpx.Client(
             headers={"Authorization": f"Bearer {api_key}"}, timeout=30.0
         )
@@ -34,6 +35,8 @@ class CloudWhisper(AsrEngine):
         data = {"model": self._model, "response_format": "json"}
         if language:
             data["language"] = language
+        if self._prompt:
+            data["prompt"] = self._prompt
         resp = self._client.post(
             self._url,
             data=data,

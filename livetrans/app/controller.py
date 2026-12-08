@@ -145,6 +145,10 @@ class AppController:
         return self._subtitle_visible
 
     @property
+    def subtitleClickThrough(self):
+        return bool(getattr(self.cfg.subtitle, "click_through", False))
+
+    @property
     def notice(self):
         return self._notice
 
@@ -221,6 +225,7 @@ class AppController:
             "translateEnabled": getattr(self.cfg.translate, "enabled", True),
             "recordEnabled": self.cfg.record.enabled,
             "subtitleVisible": self._subtitle_visible,
+            "subtitleClickThrough": self.subtitleClickThrough,
             "noticeIsError": self._error,
             "committed": self.committed,
             "sourceLabel": self.sourceLabel,
@@ -286,6 +291,16 @@ class AppController:
     def toggleSubtitles(self):
         self._subtitle_visible = not self._subtitle_visible
         self._changed()
+
+    def toggleClickThrough(self):
+        new_val = not bool(getattr(self.cfg.subtitle, "click_through", False))
+        self.cfg.subtitle.click_through = new_val
+        self.settings.sync_click_through(new_val)
+        self._changed()
+        try:
+            self.cfg.save(self._path)
+        except OSError:
+            pass
     def toggleTranslation(self):
         new_val = not getattr(self.cfg.translate, "enabled", True)
         self.cfg.translate.enabled = new_val
@@ -378,8 +393,14 @@ class AppController:
         if generation != self._generation:
             return
         kind = event["kind"]
+        if kind == "draft":
+            self.subtitles.set_draft(event.get("original", ""), event.get("language", ""))
+            return
         if kind == "entry":
             self.subtitles.add(event["id"], event["original"], event["language"])
+            return
+        if kind == "translation_partial":
+            self.subtitles.translate_partial(event["id"], event["translation"])
             return
         if kind == "translation":
             self.subtitles.translate(event["id"], event["translation"])
@@ -400,6 +421,7 @@ class AppController:
         elif kind == "stopped":
             self._state = "idle"
             self._subtitle_visible = False
+            self.subtitles.clear_draft()
             if self._quitting:
                 self._emit("quitReady")
         elif kind == "failed":

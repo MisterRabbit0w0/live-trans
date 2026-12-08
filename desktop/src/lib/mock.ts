@@ -166,10 +166,10 @@ function refreshModels() {
     state.models.busy = false;
     state.models.directory = "D:\\LiveTrans\\runtime\\models";
     state.models.writable = true;
-    state.models.recommended = "large-v3-turbo";
-    state.models.autoModel = "large-v3-turbo";
+    state.models.recommended = "sensevoice-small";
+    state.models.autoModel = "sensevoice-small";
     state.models.installed = [
-      { name: "large-v3-turbo", size: "1.6 GB" },
+      { name: "sensevoice-small", size: "239 MB" },
       { name: "small", size: "466 MB" },
     ];
     state.models.installedNames = state.models.installed.map((m) => m.name);
@@ -245,6 +245,15 @@ const METHODS: Record<
   },
   "app.toggleSubtitles": () => {
     state.app.subtitleVisible = !state.app.subtitleVisible;
+    emitState();
+    return null;
+  },
+  "app.toggleClickThrough": () => {
+    const next = !Boolean(state.app.subtitleClickThrough);
+    state.app.subtitleClickThrough = next;
+    state.app.committed.subtitle.click_through = next;
+    (state.settings.draft.subtitle as Record<string, unknown>).click_through =
+      next;
     emitState();
     return null;
   },

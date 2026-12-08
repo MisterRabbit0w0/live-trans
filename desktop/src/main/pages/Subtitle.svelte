@@ -38,6 +38,14 @@
           textSize={fontSize}
           onDark
         />
+        <SubtitleEntry
+          original="And now let's jump straight into the live match…"
+          translation=""
+          {showOriginal}
+          textSize={fontSize}
+          draft
+          onDark
+        />
       </div>
     </div>
   </GlassPanel>
@@ -47,6 +55,12 @@
       path="subtitle.show_original"
       label="显示原文"
       hint="同时显示原文和译文。"
+    />
+    <ToggleField
+      path="subtitle.click_through"
+      label="鼠标点击穿透"
+      fallback={false}
+      hint="开启后字幕浮层不拦截鼠标点击，方便操作底层的视频播放器或直播画面；可在此处或系统托盘右键菜单随时解锁拖动。"
     />
     <NumberField
       label="字幕字号"
@@ -90,7 +104,7 @@
     />
   </GlassPanel>
 
-  <p class="footnote">拖动悬浮窗可调整位置，Ctrl + 滚轮可直接调整字号。</p>
+  <p class="footnote">拖动悬浮窗可调整位置，Ctrl + 滚轮可直接调整字号；开启点击穿透后可在系统托盘菜单随时解锁。</p>
 </div>
 
 <style>
@@ -118,6 +132,9 @@
     border: 1px solid var(--md-sys-color-outline-variant);
   }
   .sample-bg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     border-radius: var(--lt-radius-control);
     border: 1px solid rgb(255 255 255 / 0.15);
     padding: 14px 16px;

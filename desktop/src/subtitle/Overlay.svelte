@@ -20,6 +20,9 @@
   const opacity = $derived(subtitle?.opacity ?? 0.75);
   const showOriginal = $derived(subtitle?.show_original ?? true);
   const maxLines = $derived(Math.max(1, subtitle?.max_lines ?? 3));
+  const clickThrough = $derived(
+    core.state?.app.subtitleClickThrough ?? subtitle?.click_through ?? false,
+  );
 
   initAppearance("subtitle", {
     forceDark: true,
@@ -110,7 +113,7 @@
   });
 
   function onMouseDown(event: MouseEvent) {
-    if (event.button !== 0) return;
+    if (clickThrough || event.button !== 0) return;
     // 按钮区域不触发窗口拖动，否则 startDragging 会吞掉按钮的 click。
     if ((event.target as HTMLElement).closest(".toolbar, .jump-latest")) return;
     void win?.startDragging();
@@ -134,6 +137,7 @@
   <div
     class="box"
     class:clear={opacity <= 0}
+    class:click-through={clickThrough}
     style:width="{width}px"
     style:background={alpha > 0 ? `rgba(6 8 12 / ${alpha})` : "transparent"}
   >
@@ -145,6 +149,8 @@
             translation={row.translation}
             {showOriginal}
             textSize={fontSize}
+            draft={Boolean(row.draft)}
+            streaming={Boolean(row.streaming)}
             onDark
           />
         {/each}
@@ -153,17 +159,22 @@
         {/if}
       </div>
     </div>
-    {#if userPinned}
+    {#if userPinned && !clickThrough}
       <button class="jump-latest" onclick={jumpToLatest}>↓ 回到最新</button>
     {/if}
-    <div class="toolbar">
-      <button class="tool" onclick={() => void showControlCenter()}>
-        控制中心
-      </button>
-      <button class="tool" onclick={() => void call("app.toggleSubtitles")}>
-        隐藏
-      </button>
-    </div>
+    {#if !clickThrough}
+      <div class="toolbar">
+        <button class="tool" onclick={() => void call("app.toggleClickThrough")}>
+          锁定穿透
+        </button>
+        <button class="tool" onclick={() => void showControlCenter()}>
+          控制中心
+        </button>
+        <button class="tool" onclick={() => void call("app.toggleSubtitles")}>
+          隐藏
+        </button>
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -192,6 +203,10 @@
     box-shadow: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+  .box.click-through {
+    cursor: default;
+    pointer-events: none;
   }
   :global(html[data-contrast="high"]) .box,
   :global(html[data-material="solid"]) .box {

@@ -25,6 +25,8 @@ describe("needsAdvanced", () => {
     expect(needsAdvanced("vad_min_speech_ms")).toBe(true);
     expect(needsAdvanced("asr.device")).toBe(true);
     expect(needsAdvanced("asr.runtime")).toBe(true);
+    expect(needsAdvanced("asr.live_draft")).toBe(true);
+    expect(needsAdvanced("asr.hotwords")).toBe(true);
     expect(needsAdvanced("asr.backend")).toBe(false);
     expect(needsAdvanced("asr.language")).toBe(false);
     expect(needsAdvanced("translate.model")).toBe(false);

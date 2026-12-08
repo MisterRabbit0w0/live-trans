@@ -39,6 +39,7 @@
   ];
   const MODEL_OPTIONS = [
     { label: "自动选择", value: "auto" },
+    { label: "SenseVoice Small · 极速 CPU（中/英/日/韩/粤）", value: "sensevoice-small" },
     { label: "large-v3-turbo", value: "large-v3-turbo" },
     { label: "large-v3", value: "large-v3" },
     { label: "medium", value: "medium" },
@@ -48,6 +49,7 @@
   const DEVICE_OPTIONS = [
     { label: "自动", value: "auto" },
     { label: "NVIDIA GPU · CUDA", value: "cuda" },
+    { label: "Apple Silicon · MPS", value: "mps" },
     { label: "CPU", value: "cpu" },
   ];
 </script>
@@ -80,7 +82,7 @@
         editable
         value={readString("asr.model")}
         options={MODEL_OPTIONS}
-        hint="自动模式根据可用显存，在已下载的模型中选择。模型只在点击下载时获取。"
+        hint="自动模式：无 NVIDIA 独显时优先推荐 SenseVoice Small（纯 ONNX 极速低延迟），有独显时按显存选用 Whisper。模型只在点击下载时获取。"
         onchange={(v) => setValue("asr.model", v)}
       />
     {:else}
@@ -136,7 +138,20 @@
           hint="本地模型在独立进程中运行。留空使用内置环境；也可填写另一个装有 faster-whisper 的 Python 环境目录或解释器路径（例如带 CUDA 的 venv）。模型下载到该环境内。"
           onchange={(v) => setValue("asr.runtime", v)}
         />
+        <ToggleField
+          label="实时草稿字幕"
+          path="asr.live_draft"
+          fallback={true}
+          hint="在 SenseVoice / GPU / MPS 等高速引擎上，说话期间先显示淡色实时草稿，停顿或切句后定稿并流式补全译文。"
+        />
       {/if}
+      <TextField
+        label="热词 / 专有名词提示"
+        path="asr.hotwords"
+        value={readString("asr.hotwords")}
+        hint="可选：用逗号或空格列出人名、游戏名或术语（如 ComfyUI, Elden Ring），用于提升 Whisper 识别准确度。"
+        onchange={(v) => setValue("asr.hotwords", v)}
+      />
       <NumberField
         label="切句停顿"
         path="vad_silence_ms"

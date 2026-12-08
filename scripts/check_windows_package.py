@@ -26,7 +26,7 @@ def main():
                 "runtime-src/livetrans/__init__.py"}
     required |= {f"runtime-src/livetrans/worker/{name}"
                  for name in ("__init__.py", "__main__.py", "protocol.py", "server.py",
-                              "engine.py", "models.py")}
+                              "engine.py", "sensevoice.py", "models.py")}
     entries = {path.relative_to(internal).as_posix() for path in internal.rglob("*")
                if path.is_file()}
     missing = required - entries
