@@ -3,7 +3,7 @@ name = "livetrans-desktop"
 version = "0.2.0"
 description = "LiveTrans desktop shell"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.92"
 
 [lib]
 name = "livetrans_desktop_lib"

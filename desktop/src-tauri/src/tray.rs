@@ -13,6 +13,7 @@ pub struct TrayParts {
     pub pause: MenuItem<Wry>,
     pub stop: MenuItem<Wry>,
     pub subtitles: MenuItem<Wry>,
+    pub click_through: MenuItem<Wry>,
 }
 
 fn call_core(core: &std::sync::Arc<Core>, method: &'static str) {
@@ -31,6 +32,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<TrayParts> {
         .enabled(false)
         .build(app)?;
     let subtitles = MenuItemBuilder::with_id("subtitles", "显示字幕").build(app)?;
+    let click_through = MenuItemBuilder::with_id("click_through", "锁定字幕穿透").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "退出 LiveTrans").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&open)
@@ -38,6 +40,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<TrayParts> {
         .item(&pause)
         .item(&stop)
         .item(&subtitles)
+        .item(&click_through)
         .separator()
         .item(&quit)
         .build()?;
@@ -54,6 +57,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<TrayParts> {
                 "pause" => call_core(&core, "app.togglePause"),
                 "stop" => call_core(&core, "app.stop"),
                 "subtitles" => call_core(&core, "app.toggleSubtitles"),
+                "click_through" => call_core(&core, "app.toggleClickThrough"),
                 "quit" => call_core(&core, "app.requestQuit"),
                 _ => {}
             }
@@ -79,6 +83,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<TrayParts> {
         pause,
         stop,
         subtitles,
+        click_through,
     })
 }
 
@@ -111,5 +116,11 @@ pub fn sync(app: &AppHandle, params: &Value) {
         "隐藏字幕"
     } else {
         "显示字幕"
+    });
+    let click_through = app_state["subtitleClickThrough"].as_bool().unwrap_or(false);
+    let _ = state.tray.click_through.set_text(if click_through {
+        "解锁字幕拖动（已穿透）"
+    } else {
+        "锁定字幕穿透"
     });
 }

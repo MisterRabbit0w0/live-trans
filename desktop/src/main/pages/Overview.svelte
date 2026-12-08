@@ -198,6 +198,8 @@
           translation={row.translation}
           showOriginal={committed?.subtitle.show_original ?? true}
           textSize={17}
+          draft={Boolean(row.draft)}
+          streaming={Boolean(row.streaming)}
         />
       {/each}
     {/if}

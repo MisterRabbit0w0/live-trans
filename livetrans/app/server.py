@@ -69,6 +69,7 @@ class Server:
             "app.togglePause": app.togglePause,
             "app.stop": app.stop,
             "app.toggleSubtitles": app.toggleSubtitles,
+            "app.toggleClickThrough": app.toggleClickThrough,
             "app.toggleTranslation": app.toggleTranslation,
             "app.toggleRecord": app.toggleRecord,
             "app.applySettings": app.applySettings,

@@ -6,6 +6,7 @@ recording subscribe in the session, never here.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import queue
 import threading
@@ -24,13 +25,26 @@ log = logging.getLogger(__name__)
 
 
 def build_asr(cfg: AppConfig) -> AsrEngine:
+    hotwords = getattr(cfg.asr, "hotwords", "")
     if cfg.asr.backend == "cloud":
         from .asr.whisper_cloud import CloudWhisper
 
-        return CloudWhisper(cfg.asr.cloud_base_url, cfg.asr.cloud_api_key, cfg.asr.cloud_model)
+        return CloudWhisper(
+            cfg.asr.cloud_base_url,
+            cfg.asr.cloud_api_key,
+            cfg.asr.cloud_model,
+            prompt=hotwords,
+        )
     from .asr.whisper_local import LocalWhisper
 
-    return LocalWhisper(cfg.asr.model, cfg.asr.device, cfg.asr.runtime)
+    language = None if cfg.asr.language == "auto" else cfg.asr.language
+    return LocalWhisper(
+        cfg.asr.model,
+        cfg.asr.device,
+        cfg.asr.runtime,
+        language=language,
+        hotwords=hotwords,
+    )
 
 
 def build_capture(cfg, callback):
@@ -63,9 +77,11 @@ class Transcriber:
         report: Callable[..., None], cancel: threading.Event | None = None, *,
         asr_factory=build_asr, capture_factory=build_capture, vad_factory=VadSegmenter,
         tag_factory: Callable[[], object] | None = None,
+        on_draft: Callable[[AsrResult], None] | None = None,
     ):
         self._cfg = cfg
         self._on_speech = on_speech
+        self._on_draft = on_draft
         self._report = report
         self._cancel = cancel if cancel is not None else threading.Event()
         # Set by request_drain: stop feeding new work, flush what is buffered.
@@ -74,6 +90,11 @@ class Transcriber:
         self._paused = False
         self._audio_q = queue.Queue(maxsize=256)
         self._asr_q = queue.Queue(maxsize=16)
+        # Single-slot latest-only live draft buffer: never queues up, always yields to finals.
+        self._draft_lock = threading.RLock()
+        self._draft_audio: np.ndarray | None = None
+        self._draft_gen = 0
+        self._draft_active = False
         self._threads = []
         self._capture = None
         self._engine = None
@@ -116,6 +137,20 @@ class Transcriber:
             vad_kwargs = {}
             if hasattr(self._cfg, "vad_threshold"):
                 vad_kwargs["start_threshold"] = self._cfg.vad_threshold
+            use_draft = (
+                self._on_draft is not None
+                and getattr(self._cfg.asr, "live_draft", True)
+                and getattr(self._engine, "supports_live_draft", False)
+            )
+            if use_draft:
+                try:
+                    params = inspect.signature(self._vad_factory).parameters
+                    if "on_draft" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    ):
+                        vad_kwargs["on_draft"] = self._on_draft_audio
+                except (TypeError, ValueError):
+                    pass
             self._vad = self._vad_factory(
                 on_segment=self._on_segment,
                 silence_ms=self._cfg.vad_silence_ms,
@@ -178,7 +213,12 @@ class Transcriber:
             self._engine = None
 
     def set_paused(self, paused):
-        self._paused = paused
+        with self._draft_lock:
+            self._paused = paused
+            if paused:
+                self._draft_audio = None
+                self._draft_gen += 1
+                self._draft_active = False
 
     @property
     def paused(self):
@@ -191,7 +231,17 @@ class Transcriber:
         if self._accepting_audio():
             self._put(self._audio_q, chunk)
 
+    def _on_draft_audio(self, audio: np.ndarray):
+        if not self._accepting_audio():
+            return
+        with self._draft_lock:
+            self._draft_audio = audio
+
     def _on_segment(self, audio):
+        # A final segment supersedes any pending or in-flight draft for the current utterance.
+        with self._draft_lock:
+            self._draft_audio = None
+            self._draft_gen += 1
         # The VAD cuts a segment right after it ends; the queue delay before is small.
         ended_at = time.time()
         self._put(self._asr_q,
@@ -245,12 +295,77 @@ class Transcriber:
         def flushed():
             return self._drain.is_set() and self._vad_done.is_set() and self._audio_q.empty()
 
-        for audio, started_at, ended_at, tag in self._items(self._asr_q, flushed):
+        while not self._cancel.is_set():
+            # Final segments always take strict priority over tentative live drafts.
+            item = None
+            try:
+                item = self._asr_q.get_nowait()
+            except queue.Empty:
+                pass
+            if item is None:
+                if flushed() and self._asr_q.empty():
+                    return
+                draft_audio, draft_gen = None, 0
+                allow_draft = (
+                    self._on_draft is not None
+                    and getattr(self._cfg.asr, "live_draft", True)
+                    and getattr(self._engine, "supports_live_draft", False)
+                    and self._accepting_audio()
+                )
+                if allow_draft:
+                    with self._draft_lock:
+                        if self._draft_audio is not None:
+                            draft_audio = self._draft_audio
+                            draft_gen = self._draft_gen
+                            self._draft_audio = None
+                elif self._draft_audio is not None:
+                    with self._draft_lock:
+                        self._draft_audio = None
+                if draft_audio is not None:
+                    try:
+                        transcribe_draft = getattr(
+                            self._engine, "transcribe_draft", self._engine.transcribe
+                        )
+                        result = transcribe_draft(draft_audio, language=language)
+                    except Exception as error:
+                        log.debug("实时草稿识别跳过 (%s)", type(error).__name__)
+                    else:
+                        with self._draft_lock:
+                            still_current = (
+                                draft_gen == self._draft_gen
+                                and self._asr_q.empty()
+                                and self._accepting_audio()
+                            )
+                            if still_current and result.text:
+                                self._draft_active = True
+                                self._on_draft(result)
+                    continue
+                try:
+                    item = self._asr_q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+            if self._cancel.is_set():
+                return
+            audio, started_at, ended_at, tag = item
             try:
                 result = self._engine.transcribe(audio, language=language)
             except Exception as error:
                 self._report("asr", "error", type(error).__name__)
+                self._clear_stale_draft()
                 continue
             self._report("asr", "ready")
             if result.text:
+                with self._draft_lock:
+                    if self._draft_audio is None:
+                        self._draft_active = False
                 self._on_speech(result, started_at, ended_at, tag)
+            else:
+                self._clear_stale_draft()
+
+    def _clear_stale_draft(self) -> None:
+        if self._on_draft is None:
+            return
+        with self._draft_lock:
+            if self._draft_active and self._draft_audio is None:
+                self._draft_active = False
+                self._on_draft(AsrResult(language="", text=""))

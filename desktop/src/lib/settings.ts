@@ -61,6 +61,8 @@ export function needsAdvanced(path: string): boolean {
     path.startsWith("vad_") ||
     path.startsWith("audio_gain_") ||
     path === "asr.device" ||
-    path === "asr.runtime"
+    path === "asr.runtime" ||
+    path === "asr.live_draft" ||
+    path === "asr.hotwords"
   );
 }

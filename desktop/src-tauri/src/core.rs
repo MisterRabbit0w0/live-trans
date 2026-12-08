@@ -117,6 +117,7 @@ pub struct Core {
     generation: AtomicU64,
     quitting: AtomicBool,
     last_state: Mutex<Value>,
+    shell_sync: Mutex<Option<(bool, bool)>>,
 }
 
 #[cfg(not(debug_assertions))]
@@ -224,6 +225,7 @@ impl Core {
             generation: AtomicU64::new(0),
             quitting: AtomicBool::new(false),
             last_state: Mutex::new(Value::Null),
+            shell_sync: Mutex::new(None),
         })
     }
 
@@ -274,14 +276,23 @@ impl Core {
             "params": params.unwrap_or(Value::Null),
         });
         self.write_line(&request.to_string())?;
-        match timeout(REQUEST_TIMEOUT, rx).await {
+        let result = match timeout(REQUEST_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err("核心响应通道已断开".into()),
             Err(_) => {
                 self.pending.cancel(id);
                 Err("核心请求超时".into())
             }
+        };
+        if let Some(state) = result
+            .as_ref()
+            .ok()
+            .filter(|_| method == "app.snapshot")
+            .and_then(|v| v.get("state"))
+        {
+            self.apply_shell_state(state);
         }
+        result
     }
 
     fn read_lines(&self, generation: u64, stdout: ChildStdout) {
@@ -310,27 +321,50 @@ impl Core {
         }
     }
 
+    fn apply_shell_state(&self, state: &Value) {
+        *self.last_state.lock().unwrap() = state.clone();
+        crate::tray::sync(&self.app, state);
+        let visible = state
+            .pointer("/app/subtitleVisible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let click_through = state
+            .pointer("/app/subtitleClickThrough")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut prev = self.shell_sync.lock().unwrap();
+        let changed_vis = prev.map(|(v, _)| v != visible).unwrap_or(true);
+        let changed_ct = prev.map(|(_, c)| c != click_through).unwrap_or(true);
+        if let Some(window) = self.app.get_webview_window("subtitle") {
+            let ct_res = if changed_ct || (changed_vis && visible) {
+                window.set_ignore_cursor_events(click_through)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = ct_res {
+                log::warn!("设置字幕窗口穿透状态失败: {error}");
+            }
+            if changed_vis {
+                // show() 不主动聚焦；窗口以 focusable(false) 创建。
+                let res = if visible {
+                    window.show()
+                } else {
+                    window.hide()
+                };
+                if let Err(error) = res {
+                    log::warn!("切换字幕窗口显示状态失败: {error}");
+                }
+            }
+        }
+        *prev = Some((visible, click_through));
+    }
+
     fn on_notification(&self, method: &str, params: Value) {
         if let Err(error) = self.app.emit(&format!("core://{method}"), params.clone()) {
             log::warn!("转发核心通知 {method} 失败: {error}");
         }
         match method {
-            "state" => {
-                *self.last_state.lock().unwrap() = params.clone();
-                crate::tray::sync(&self.app, &params);
-                let visible = params
-                    .pointer("/app/subtitleVisible")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if let Some(window) = self.app.get_webview_window("subtitle") {
-                    // show() 不主动聚焦；窗口以 focusable(false) 创建。
-                    if visible {
-                        let _ = window.show();
-                    } else {
-                        let _ = window.hide();
-                    }
-                }
-            }
+            "state" => self.apply_shell_state(&params),
             "event" => match params.get("name").and_then(Value::as_str) {
                 Some("showRequested") => show_main_window(&self.app),
                 Some("notification") => {
@@ -394,6 +428,11 @@ impl Core {
                 .and_then(|child| child.wait().ok().and_then(|s| s.code()))
         };
         self.pending.fail_all("核心进程已退出");
+        *self.shell_sync.lock().unwrap() = None;
+        if let Some(window) = self.app.get_webview_window("subtitle") {
+            let _ = window.set_ignore_cursor_events(false);
+            let _ = window.hide();
+        }
         if self.quitting.load(Ordering::SeqCst) {
             return;
         }

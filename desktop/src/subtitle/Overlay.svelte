@@ -20,6 +20,9 @@
   const opacity = $derived(subtitle?.opacity ?? 0.75);
   const showOriginal = $derived(subtitle?.show_original ?? true);
   const maxLines = $derived(Math.max(1, subtitle?.max_lines ?? 3));
+  const clickThrough = $derived(
+    core.state?.app.subtitleClickThrough ?? subtitle?.click_through ?? false,
+  );
 
   initAppearance("subtitle", {
     forceDark: true,
@@ -29,7 +32,17 @@
   const width = $derived(
     Math.min(subtitle?.width ?? 900, screen.availWidth - 32),
   );
-  const rows = $derived(core.subtitles.slice(-maxLines));
+  // Keep committed rows intact up to maxLines so a transient live draft never
+  // evicts the just-finished sentence or actively streaming SSE translation.
+  const committedRows = $derived(
+    core.subtitles.filter((row) => !row.draft).slice(-maxLines),
+  );
+  const draftRow = $derived(
+    core.subtitles.find((row) => Boolean(row.draft)) ?? null,
+  );
+  const rows = $derived(
+    draftRow ? [...committedRows, draftRow] : committedRows,
+  );
   const appState = $derived(core.state?.app.state ?? "idle");
   const statusTitle = $derived(core.state?.app.statusTitle ?? "");
 
@@ -60,27 +73,38 @@
 
   // 用户往上滚动看历史字幕时不再被新字幕拽回底部。
   let userPinned = $state(false);
+  let programmaticScroll = false;
   const PIN_THRESHOLD_PX = 48;
+
+  function scrollToBottom() {
+    if (!viewport) return;
+    programmaticScroll = true;
+    viewport.scrollTop = viewport.scrollHeight;
+    requestAnimationFrame(() => {
+      programmaticScroll = false;
+    });
+  }
 
   // Keep the newest row visible (Flickable contentY behavior),
   // unless the user scrolled up to read history.
   $effect(() => {
     const count = core.subtitles.length;
+    const locked = clickThrough;
     void core.subtitles;
     void maxLines;
     void fontSize;
     tick().then(() => {
       if (!viewport) return;
-      // 历史被清空或内容不再溢出时，没有可回看的内容（也可能不会触发
-      // scroll 事件），解除固定，避免下一场会话卡在顶部不跟随。
+      // 锁定穿透时用户无法滚轮滚动，必须立即解除固定回到最新；
+      // 历史被清空或内容不再溢出时也解除固定，避免下一场会话卡在顶部。
       const maxScroll = viewport.scrollHeight - viewport.clientHeight;
-      if (count === 0 || maxScroll <= 1) userPinned = false;
-      if (!userPinned) viewport.scrollTop = viewport.scrollHeight;
+      if (locked || count === 0 || maxScroll <= 1) userPinned = false;
+      if (!userPinned) scrollToBottom();
     });
   });
 
   function onViewportScroll() {
-    if (!viewport) return;
+    if (!viewport || clickThrough || programmaticScroll) return;
     const maxScroll = viewport.scrollHeight - viewport.clientHeight;
     const distFromBottom = maxScroll - viewport.scrollTop;
     // 溢出很浅（<= 2 * 阈值）时按比例缩小容差，保证滚到顶部一定能进入固定状态。
@@ -90,9 +114,7 @@
 
   function jumpToLatest() {
     userPinned = false;
-    tick().then(() => {
-      if (viewport) viewport.scrollTop = viewport.scrollHeight;
-    });
+    tick().then(() => scrollToBottom());
   }
 
   // Resize the native window to content: min(content + 32, 0.6 * availHeight).
@@ -110,7 +132,7 @@
   });
 
   function onMouseDown(event: MouseEvent) {
-    if (event.button !== 0) return;
+    if (clickThrough || event.button !== 0) return;
     // 按钮区域不触发窗口拖动，否则 startDragging 会吞掉按钮的 click。
     if ((event.target as HTMLElement).closest(".toolbar, .jump-latest")) return;
     void win?.startDragging();
@@ -134,6 +156,7 @@
   <div
     class="box"
     class:clear={opacity <= 0}
+    class:click-through={clickThrough}
     style:width="{width}px"
     style:background={alpha > 0 ? `rgba(6 8 12 / ${alpha})` : "transparent"}
   >
@@ -145,6 +168,8 @@
             translation={row.translation}
             {showOriginal}
             textSize={fontSize}
+            draft={Boolean(row.draft)}
+            streaming={Boolean(row.streaming)}
             onDark
           />
         {/each}
@@ -153,17 +178,22 @@
         {/if}
       </div>
     </div>
-    {#if userPinned}
+    {#if userPinned && !clickThrough}
       <button class="jump-latest" onclick={jumpToLatest}>↓ 回到最新</button>
     {/if}
-    <div class="toolbar">
-      <button class="tool" onclick={() => void showControlCenter()}>
-        控制中心
-      </button>
-      <button class="tool" onclick={() => void call("app.toggleSubtitles")}>
-        隐藏
-      </button>
-    </div>
+    {#if !clickThrough}
+      <div class="toolbar">
+        <button class="tool" onclick={() => void call("app.toggleClickThrough")}>
+          锁定穿透
+        </button>
+        <button class="tool" onclick={() => void showControlCenter()}>
+          控制中心
+        </button>
+        <button class="tool" onclick={() => void call("app.toggleSubtitles")}>
+          隐藏
+        </button>
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -192,6 +222,10 @@
     box-shadow: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+  }
+  .box.click-through {
+    cursor: default;
+    pointer-events: none;
   }
   :global(html[data-contrast="high"]) .box,
   :global(html[data-material="solid"]) .box {

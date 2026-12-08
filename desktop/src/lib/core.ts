@@ -38,6 +38,7 @@ export interface CommittedConfig {
     max_lines: number;
     opacity: number;
     width: number;
+    click_through?: boolean;
   };
   ui: Record<string, unknown> & { theme: string; accent: string };
   record: { enabled: boolean };
@@ -56,6 +57,7 @@ export interface AppState {
   translateEnabled?: boolean;
   recordEnabled?: boolean;
   subtitleVisible: boolean;
+  subtitleClickThrough?: boolean;
   notice: string;
   noticeIsError: boolean;
   committed: CommittedConfig;
@@ -104,6 +106,8 @@ export interface SubtitleRow {
   original: string;
   translation: string;
   language: string;
+  draft?: boolean;
+  streaming?: boolean;
 }
 
 export interface CoreEvent {

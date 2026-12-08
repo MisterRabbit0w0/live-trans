@@ -12,6 +12,7 @@
   const models = $derived(core.state?.models);
 
   const runtime = $derived(readString("asr.runtime").trim());
+  const language = $derived(readString("asr.language").trim() || "auto");
   const selected = $derived(readString("asr.model").trim());
   // "auto" resolves to the best installed model, so offer the recommended one.
   const wanted = $derived(
@@ -27,21 +28,40 @@
     return models?.installedNames.includes(name) ?? false;
   }
 
+  let lastRequestedKey = "";
+
   function refresh() {
-    void call("models.refresh", { runtime });
+    lastRequestedKey = `${runtime}|${language}`;
+    void call("models.refresh", { runtime, language });
   }
 
   onMount(refresh);
 
-  // Debounce refreshes when the runtime draft changes (ModelPanel.qml 600 ms).
-  let first = true;
+  // Debounce runtime path edits (600 ms), refresh promptly when source language changes,
+  // and catch up if a previous query was in flight when inputs changed.
+  let prevRuntime: string | null = null;
+  let prevLanguage: string | null = null;
   $effect(() => {
-    void runtime;
-    if (first) {
-      first = false;
+    const curRuntime = runtime;
+    const curLanguage = language;
+    const busy = models?.busy ?? false;
+    const key = `${curRuntime}|${curLanguage}`;
+    if (prevRuntime === null) {
+      prevRuntime = curRuntime;
+      prevLanguage = curLanguage;
       return;
     }
-    const timer = setTimeout(refresh, 600);
+    const runtimeChanged = curRuntime !== prevRuntime;
+    const languageChanged = curLanguage !== prevLanguage;
+    prevRuntime = curRuntime;
+    prevLanguage = curLanguage;
+    if (busy || key === lastRequestedKey) return;
+    if (!runtimeChanged && !languageChanged) {
+      refresh();
+      return;
+    }
+    const delay = runtimeChanged ? 600 : 50;
+    const timer = setTimeout(refresh, delay);
     return () => clearTimeout(timer);
   });
 
@@ -103,7 +123,7 @@
         disabled={models?.busy}
         label="删除模型 {model.name}"
         onclick={() =>
-          void call("models.remove", { runtime, name: model.name })}
+          void call("models.remove", { runtime, name: model.name, language })}
       >
         删除
       </Button>
@@ -144,7 +164,8 @@
           wanted === "" ||
           !models.writable ||
           isInstalled(wanted)}
-        onclick={() => void call("models.download", { runtime, name: wanted })}
+        onclick={() =>
+          void call("models.download", { runtime, name: wanted, language })}
       >
         下载 {wanted}
       </Button>

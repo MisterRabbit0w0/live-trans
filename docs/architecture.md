@@ -7,8 +7,8 @@ flowchart TB
     subgraph UI ["桌面交互层 (Tauri v2 + Svelte 5)"]
         direction TB
         MainWin["主控制中心 (Main Window)<br/>• 2x2 状态概览与启停<br/>• 声音 / 识别 / 翻译设置<br/>• 记录与 AI 纪要工作台"]
-        SubWin["透明置顶字幕浮层 (Overlay Window)<br/>• DWM 无边框原生裁剪<br/>• 双语对照 / 动态字号 / 始终置顶"]
-        Tray["系统托盘 (System Tray)<br/>• 后台常驻 / 快捷显隐 / 状态同步"]
+        SubWin["透明置顶字幕浮层 (Overlay Window)<br/>• DWM 无边框原生裁剪 + 鼠标点击穿透<br/>• 双语对照 / 淡色实时草稿 / SSE 流式译文"]
+        Tray["系统托盘 (System Tray)<br/>• 后台常驻 / 快捷显隐 / 一键锁定解锁穿透"]
         TauriCore["Tauri Rust 宿主内核 (src-tauri)<br/>• 原生窗口调度与 DWM 材质<br/>• 进程生命周期与 Sidecar 管理"]
 
         MainWin <--> TauriCore
@@ -27,9 +27,9 @@ flowchart TB
 
         subgraph Pipeline ["解耦流水线 (Decoupled Pipeline)"]
             AudioCap["音频捕获 (audio)<br/>• WASAPI / Process Loopback (Win)<br/>• ScreenCaptureKit (macOS)<br/>• PulseAudio / PipeWire (Linux)<br/>• Conservative AGC (自适应增益)"]
-            VAD["流式分句 (Silero VAD)<br/>• 动态软硬切分 (默认门限 0.35)"]
-            Transcriber["转写阶段 (Transcriber)<br/>• 调度 ASR 引擎输出带时间戳原文"]
-            TransStage["翻译阶段 (TranslationStage)<br/>• 异步并发队列 (Ollama / Cloud LLM)"]
+            VAD["流式分句 (Silero VAD)<br/>• 子句软硬切分 (350ms / 5.5s) + 说话中草稿触发"]
+            Transcriber["转写阶段 (Transcriber)<br/>• 定稿优先队列 + 单槽非阻塞实时草稿"]
+            TransStage["翻译阶段 (TranslationStage)<br/>• 双工并发 + SSE 流式推送 + 有序历史水位"]
             RecordStage["记录阶段 (Transcript)<br/>• 本地 JSONL 追加持久化"]
             SummaryEngine["AI 纪要引擎 (record.summary)<br/>• 主题主旨 / 讨论要点 / 待办提炼"]
 
@@ -44,7 +44,7 @@ flowchart TB
     end
 
     subgraph Worker ["独立模型工作进程 (livetrans.worker)"]
-        WorkerProc["faster-whisper 模型服务<br/>• 独立进程隔离 (Stdio 二进制帧协议)<br/>• 显存自动选档 (large-v3-turbo / small)<br/>• 异常崩溃秒级重启与显存安全释放"]
+        WorkerProc["双引擎本地模型服务<br/>• SenseVoice-Small (纯 ONNX 变长极速 CPU, 中英日韩粤)<br/>• faster-whisper (单次编码 auto + 两击滞回 + 幻觉门控)<br/>• 独立进程隔离 / 显存自动选档 (CUDA / MPS / CPU)"]
     end
 
     TauriCore <==> RPC <==> Server
@@ -85,7 +85,7 @@ live-trans/
 │   ├── asr/                       # 语音识别抽象与本地/云端客户端
 │   ├── translate/                 # 实时翻译抽象、并发队列与 OpenAI 兼容适配
 │   ├── record/                    # 会话持久化与 AI 会议纪要生成引擎
-│   ├── worker/                    # 独立 Whisper 模型运行时与进程帧协议
+│   ├── worker/                    # 独立模型运行时（SenseVoice ONNX / Whisper）与进程帧协议
 │   ├── session.py                 # 阶段串联与事件调度装配
 │   ├── transcriber.py             # 声音采集 → VAD → ASR 解耦流水线
 │   └── config.py                  # 配置模型与原子保存
