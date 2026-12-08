@@ -4,6 +4,13 @@
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。条目由
 release-please 根据 Conventional Commits 自动汇总，勿手工编辑已发布段落。
 
+## [0.3.1](https://github.com/MisterRabbit0w0/live-trans/compare/v0.3.0...v0.3.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **release:** package bot releases and support asset recovery ([#27](https://github.com/MisterRabbit0w0/live-trans/issues/27)) ([a87b22c](https://github.com/MisterRabbit0w0/live-trans/commit/a87b22ccaa4abb0c95faa3c0416347c7c210de77))
+
 ## [0.3.0](https://github.com/MisterRabbit0w0/live-trans/compare/v0.2.0...v0.3.0) (2026-12-08)
 
 
