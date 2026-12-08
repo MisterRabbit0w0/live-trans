@@ -34,9 +34,11 @@ def config_path() -> Path:
 class AsrConfig:
     backend: str = "local"  # local | cloud
     # local
-    model: str = "auto"  # auto | large-v3-turbo | medium | small | ...
-    device: str = "auto"  # auto | cuda | cpu
+    model: str = "auto"  # auto | sensevoice-small | large-v3-turbo | small | ...
+    device: str = "auto"  # auto | cuda | mps | cpu
     runtime: str = ""  # 本地模型进程使用的 Python 环境；空 = 与应用相同
+    live_draft: bool = True  # 快速引擎说话中先输出淡色实时草稿，停顿后定稿
+    hotwords: str = ""  # 可选热词/专有名词提示（Whisper 识别与云端转写生效）
     # cloud（OpenAI 兼容 /audio/transcriptions）
     cloud_base_url: str = "https://api.groq.com/openai/v1"
     cloud_api_key: str = ""
@@ -61,6 +63,7 @@ class SubtitleStyle:
     max_lines: int = 3  # 同屏显示最近几条
     opacity: float = 0.75  # 背景不透明度
     width: int = 900
+    click_through: bool = False  # 鼠标穿透（观看视频/直播时不遮挡点击）
 
 
 @dataclass
@@ -90,9 +93,9 @@ class AppConfig:
     subtitle: SubtitleStyle = field(default_factory=SubtitleStyle)
     ui: UiConfig = field(default_factory=UiConfig)
     record: RecordConfig = field(default_factory=RecordConfig)
-    # VAD 参数
-    vad_silence_ms: int = 500  # 停顿多久切句
-    vad_max_segment_s: float = 8.0  # 最长强制切断
+    # VAD 参数（面向直播/视频低延迟子句切分调优）
+    vad_silence_ms: int = 350  # 停顿多久切句
+    vad_max_segment_s: float = 5.5  # 最长软切间隔
     vad_min_speech_ms: int = 250  # 短于此的语音丢弃
     vad_threshold: float = 0.35  # VAD 语音触发门限 (0.1 ~ 0.9，越小越灵敏)
     audio_gain_enabled: bool = True  # 自适应电平增益（保守型平滑增益）

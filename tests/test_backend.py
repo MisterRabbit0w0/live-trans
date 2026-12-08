@@ -240,7 +240,11 @@ class ModelStoreTest(unittest.TestCase):
     def test_loading_never_downloads(self):
         with self.assertRaises(models.ModelMissing) as caught:
             models.select("auto", "auto", root=self.root)
-        self.assertEqual(str(caught.exception), "small")
+        self.assertEqual(str(caught.exception), "sensevoice-small")
+        # Languages outside SenseVoice's ZH/EN/JA/KO/YUE coverage fall back to Whisper.
+        with self.assertRaises(models.ModelMissing) as caught_de:
+            models.select("auto", "auto", root=self.root, language="de")
+        self.assertEqual(str(caught_de.exception), "small")
         with self.assertRaises(models.ModelMissing):
             models.select("medium", "cpu", root=self.root)
         # A half-finished download has files but no marker.
@@ -250,6 +254,21 @@ class ModelStoreTest(unittest.TestCase):
         (partial / "model.bin").write_bytes(b"")
         with self.assertRaises(models.ModelMissing):
             models.resolve("small", self.root)
+
+    def test_sensevoice_model_layout_and_cpu_selection(self):
+        path = models.folder("sensevoice-small", self.root)
+        path.mkdir(parents=True)
+        (path / "model.int8.onnx").write_bytes(b"o" * 32)
+        (path / "tokens.txt").write_text("<blk> 0\nhello 1\n", encoding="utf-8")
+        (path / models.MARKER).write_text(json.dumps({"name": "sensevoice-small"}), "utf-8")
+        self.assertTrue(models.is_installed(path))
+        resolved, name, device, compute = models.select("auto", "auto", root=self.root)
+        self.assertEqual(
+            (resolved, name, device, compute),
+            (path, "sensevoice-small", "cpu", "int8"),
+        )
+        self.assertEqual(models.listing(root=self.root)["recommended"], "sensevoice-small")
+        self.assertEqual(models.listing(root=self.root)["auto"], "sensevoice-small")
 
     def test_auto_picks_the_best_installed_model_for_the_hardware(self):
         fake_model(self.root, "base")

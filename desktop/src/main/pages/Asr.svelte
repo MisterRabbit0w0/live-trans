@@ -21,6 +21,16 @@
 
   const backend = $derived(readString("asr.backend"));
   const local = $derived(backend === "local");
+  const selectedLanguage = $derived(readString("asr.language").trim() || "auto");
+  const selectedModel = $derived(readString("asr.model").trim());
+  const SENSEVOICE_LANGS = new Set(["auto", "zh", "en", "ja", "ko", "yue"]);
+  const sensevoiceLangMismatch = $derived(
+    local &&
+      (selectedModel.toLowerCase() === "sensevoice-small" ||
+        selectedModel.toLowerCase().includes("sensevoice") ||
+        selectedModel.toLowerCase().includes("sense-voice")) &&
+      !SENSEVOICE_LANGS.has(selectedLanguage),
+  );
 
   const BACKEND_OPTIONS = [
     { label: "本地识别", value: "local" },
@@ -32,6 +42,7 @@
     { label: "日语", value: "ja" },
     { label: "韩语", value: "ko" },
     { label: "中文", value: "zh" },
+    { label: "粤语", value: "yue" },
     { label: "俄语", value: "ru" },
     { label: "西班牙语", value: "es" },
     { label: "法语", value: "fr" },
@@ -39,6 +50,7 @@
   ];
   const MODEL_OPTIONS = [
     { label: "自动选择", value: "auto" },
+    { label: "SenseVoice Small · 极速 CPU（中/英/日/韩/粤）", value: "sensevoice-small" },
     { label: "large-v3-turbo", value: "large-v3-turbo" },
     { label: "large-v3", value: "large-v3" },
     { label: "medium", value: "medium" },
@@ -48,6 +60,7 @@
   const DEVICE_OPTIONS = [
     { label: "自动", value: "auto" },
     { label: "NVIDIA GPU · CUDA", value: "cuda" },
+    { label: "Apple Silicon · MPS（仅 macOS）", value: "mps" },
     { label: "CPU", value: "cpu" },
   ];
 </script>
@@ -78,11 +91,16 @@
         label="本地模型"
         path="asr.model"
         editable
-        value={readString("asr.model")}
+        value={selectedModel}
         options={MODEL_OPTIONS}
-        hint="自动模式根据可用显存，在已下载的模型中选择。模型只在点击下载时获取。"
+        hint="自动模式：无 NVIDIA 独显时优先推荐 SenseVoice Small（纯 ONNX 极速低延迟），有独显时按显存选用 Whisper。模型只在点击下载时获取。"
         onchange={(v) => setValue("asr.model", v)}
       />
+      {#if sensevoiceLangMismatch}
+        <p class="warn">
+          SenseVoice Small 仅支持中/英/日/韩/粤语；当前源语言建议改为「自动选择」或 Whisper 模型（如 small）。
+        </p>
+      {/if}
     {:else}
       <TextField
         label="服务地址"
@@ -136,7 +154,20 @@
           hint="本地模型在独立进程中运行。留空使用内置环境；也可填写另一个装有 faster-whisper 的 Python 环境目录或解释器路径（例如带 CUDA 的 venv）。模型下载到该环境内。"
           onchange={(v) => setValue("asr.runtime", v)}
         />
+        <ToggleField
+          label="实时草稿字幕"
+          path="asr.live_draft"
+          fallback={true}
+          hint="在 SenseVoice / GPU / MPS 等高速引擎上，说话期间先显示淡色实时草稿，停顿或切句后定稿并流式补全译文。"
+        />
       {/if}
+      <TextField
+        label="热词 / 专有名词提示"
+        path="asr.hotwords"
+        value={readString("asr.hotwords")}
+        hint="可选：用逗号或空格列出人名、游戏名或术语（如 ComfyUI, Elden Ring），仅对本地 Whisper 与云端识别生效（SenseVoice 暂不使用热词）。"
+        onchange={(v) => setValue("asr.hotwords", v)}
+      />
       <NumberField
         label="切句停顿"
         path="vad_silence_ms"
@@ -196,5 +227,10 @@
     display: flex;
     flex-direction: column;
     gap: 24px;
+  }
+  .warn {
+    margin: 0;
+    font-size: 12px;
+    color: var(--md-sys-color-error);
   }
 </style>

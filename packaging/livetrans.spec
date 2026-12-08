@@ -13,7 +13,7 @@ datas += [(str(generated / "build-info.json"), ".")]
 datas += [(str(root / "livetrans" / "__init__.py"), "runtime-src/livetrans")]
 datas += [(str(root / "livetrans" / "worker" / name), "runtime-src/livetrans/worker")
           for name in ("__init__.py", "__main__.py", "protocol.py", "server.py", "engine.py",
-                       "models.py")]
+                       "sensevoice.py", "models.py")]
 for distribution in ("faster-whisper", "ctranslate2", "huggingface-hub", "tokenizers"):
     datas += copy_metadata(distribution)
 
@@ -23,6 +23,7 @@ analysis = Analysis(
     binaries=collect_dynamic_libs("ctranslate2"),
     datas=datas,
     hiddenimports=["livetrans.worker.server", "livetrans.worker.engine",
+                   "livetrans.worker.sensevoice",
                    "livetrans.audio.windows.loopback", "livetrans.audio.windows.process_loopback"],
     hookspath=[],
     # CPU distribution without legacy UI frameworks.

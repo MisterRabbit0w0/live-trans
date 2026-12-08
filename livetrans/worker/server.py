@@ -20,6 +20,7 @@ went away) ends it.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import sys
@@ -30,10 +31,31 @@ from .protocol import PROTOCOL_VERSION, ProtocolError, read_frame, write_frame
 log = logging.getLogger("livetrans.worker")
 
 
-def _default_engine(model, device, cuda):
-    from .engine import WhisperEngine
+def _default_engine(model, device, cuda, *, language=None, hotwords=""):
+    from .engine import load_engine
 
-    return WhisperEngine(model, device, cuda=cuda)
+    return load_engine(model, device, cuda=cuda, language=language, hotwords=hotwords)
+
+
+def _call_factory(engine_factory, model, device, cuda, language, hotwords):
+    params = inspect.signature(engine_factory).parameters
+    kwargs = {}
+    has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_varkw or "language" in params:
+        kwargs["language"] = language
+    if has_varkw or "hotwords" in params:
+        kwargs["hotwords"] = hotwords
+    return engine_factory(model, device, cuda, **kwargs)
+
+
+def _supports_draft_kwarg(engine) -> bool:
+    try:
+        params = inspect.signature(engine.transcribe).parameters
+    except (TypeError, ValueError):
+        return False
+    return "draft" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
 
 
 def _claim_stdio():
@@ -52,6 +74,8 @@ def serve(stdin, stdout, engine_factory=_default_engine, models=None) -> int:
     if models is None:
         from . import models
     engine = None
+    engine_supports_draft = False
+    last_device = None
     lock = threading.Lock()  # progress frames come from the download's reporter thread
 
     def send(header):
@@ -72,20 +96,44 @@ def serve(stdin, stdout, engine_factory=_default_engine, models=None) -> int:
                 return 0
             if op == "load":
                 engine = None  # release the previous model before loading another
-                engine = engine_factory(request.get("model", "auto"),
-                                        request.get("device", "auto"),
-                                        bool(request.get("cuda", True)))
+                engine = _call_factory(
+                    engine_factory,
+                    request.get("model", "auto"),
+                    request.get("device", "auto"),
+                    bool(request.get("cuda", True)),
+                    request.get("language"),
+                    str(request.get("hotwords") or ""),
+                )
+                engine_supports_draft = _supports_draft_kwarg(engine)
+                last_device = engine.device
                 reply.update(type="loaded", model=engine.model_name, device=engine.device)
+                if getattr(engine, "supports_live_draft", False):
+                    reply["fast_streaming"] = True
             elif op == "transcribe":
                 import numpy as np
 
                 if engine is None:
                     raise RuntimeError("model not loaded")
                 audio = np.frombuffer(payload, dtype=np.float32)
-                language, text = engine.transcribe(audio, request.get("language"))
+                if engine_supports_draft:
+                    language, text = engine.transcribe(
+                        audio, request.get("language"), draft=bool(request.get("draft", False))
+                    )
+                else:
+                    language, text = engine.transcribe(audio, request.get("language"))
                 reply.update(type="result", language=language, text=text)
+                if engine.device != last_device:
+                    last_device = engine.device
+                    reply["device"] = engine.device
+                    reply["fast_streaming"] = bool(getattr(engine, "supports_live_draft", False))
             elif op == "models":
-                reply.update(type="models", **models.listing(bool(request.get("cuda", True))))
+                reply.update(
+                    type="models",
+                    **models.listing(
+                        bool(request.get("cuda", True)),
+                        language=request.get("language"),
+                    ),
+                )
             elif op == "download":
                 name, request_id = str(request.get("model", "")), reply["id"]
 

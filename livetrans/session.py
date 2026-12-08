@@ -45,6 +45,7 @@ class Session:
             cfg, self._on_speech, self._report, self._cancel,
             asr_factory=asr_factory, capture_factory=capture_factory,
             vad_factory=vad_factory, tag_factory=self._record_tag,
+            on_draft=self._on_draft,
         )
         self._translation: TranslationStage | None = None
         self._retired: list[TranslationStage] = []
@@ -148,7 +149,11 @@ class Session:
     def set_paused(self, paused):
         if paused != self._transcriber.paused:
             self._record("mark", "paused" if paused else "resumed")
+        # Pause transcriber BEFORE clearing UI draft so an in-flight draft cannot
+        # emit after the clear event.
         self._transcriber.set_paused(paused)
+        if paused:
+            self._emit("draft", original="", language="")
 
     @property
     def paused(self):
@@ -158,8 +163,13 @@ class Session:
         if not getattr(cfg.translate, "enabled", True):
             self._report("translate", "off")
             return None
-        stage = TranslationStage(cfg.translate, self._on_translation, self._report,
-                                 translator_factory=self._translator_factory)
+        stage = TranslationStage(
+            cfg.translate,
+            self._on_translation,
+            self._report,
+            translator_factory=self._translator_factory,
+            on_partial=self._on_translation_partial,
+        )
         stage.start()
         return stage
     def _configure_record(self, cfg: AppConfig):
@@ -211,6 +221,10 @@ class Session:
         except OSError as error:
             self._report("record", "error", type(error).__name__)
 
+    def _on_draft(self, result: AsrResult):
+        # Tentative live draft while speaking: shown on overlay only, never recorded to disk.
+        self._emit("draft", original=result.text, language=result.language)
+
     def _on_speech(self, result: AsrResult, started_at: float, ended_at: float,
                    record_file=None):
         utterance = Utterance(next(self._ids), result.text, result.language, started_at, ended_at)
@@ -224,6 +238,10 @@ class Session:
             stage = self._translation
             if stage is not None:
                 stage.submit(utterance)
+
+    def _on_translation_partial(self, translation: Translation):
+        # Streaming SSE tokens: update overlay live without appending partial lines to JSONL.
+        self._emit("translation_partial", id=translation.seq, translation=translation.text)
 
     def _on_translation(self, translation: Translation):
         tag = self._record_files.pop(translation.seq, None)

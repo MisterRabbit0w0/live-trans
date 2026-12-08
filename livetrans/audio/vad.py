@@ -59,16 +59,20 @@ class VadSegmenter:
     def __init__(
         self,
         on_segment: Callable[[np.ndarray], None],
-        silence_ms: int = 500,
-        max_segment_s: float = 8.0,
+        silence_ms: int = 350,
+        max_segment_s: float = 5.5,
         min_speech_ms: int = 250,
         start_threshold: float = 0.35,
         end_threshold: float | None = None,
         pre_roll_ms: int = 200,
-        long_segment_s: float = 5.0,
-        lookback_s: float = 1.5,
+        long_segment_s: float = 3.0,
+        lookback_s: float = 1.2,
+        on_draft: Callable[[np.ndarray], None] | None = None,
+        draft_interval_ms: int = 700,
+        draft_min_ms: int = 600,
     ):
         self._on_segment = on_segment
+        self._on_draft = on_draft
         self._model = _SileroOnnx()
         self._silence_frames = max(1, int(silence_ms * SAMPLE_RATE / 1000 / FRAME_SIZE))
         self._max_frames = max(1, int(max_segment_s * SAMPLE_RATE / FRAME_SIZE))
@@ -82,6 +86,12 @@ class VadSegmenter:
         self._pre_roll_frames = max(1, int(pre_roll_ms * SAMPLE_RATE / 1000 / FRAME_SIZE))
         self._long_frames = max(1, int(long_segment_s * SAMPLE_RATE / FRAME_SIZE))
         self._lookback_frames = max(2, int(lookback_s * SAMPLE_RATE / FRAME_SIZE))
+        self._draft_interval_frames = max(
+            1, int(draft_interval_ms * SAMPLE_RATE / 1000 / FRAME_SIZE)
+        )
+        self._draft_min_frames = max(
+            self._min_speech_frames, int(draft_min_ms * SAMPLE_RATE / 1000 / FRAME_SIZE)
+        )
 
         self._residual = np.empty(0, dtype=np.float32)
         self._pre_roll: list[np.ndarray] = []
@@ -89,6 +99,7 @@ class VadSegmenter:
         self._probs: list[float] = []
         self._speech_frames = 0
         self._silence_run = 0
+        self._frames_since_draft = 0
         self._in_speech = False
 
     def reset(self) -> None:
@@ -99,6 +110,7 @@ class VadSegmenter:
         self._probs.clear()
         self._speech_frames = 0
         self._silence_run = 0
+        self._frames_since_draft = 0
         self._in_speech = False
 
     def feed(self, chunk: np.ndarray) -> None:
@@ -130,10 +142,12 @@ class VadSegmenter:
                 self._pre_roll = []
                 self._speech_frames = 1
                 self._silence_run = 0
+                self._frames_since_draft = 0
             return
 
         self._segment.append(frame)
         self._probs.append(p)
+        self._frames_since_draft += 1
         if p >= self._end_th:
             self._speech_frames += 1
             self._silence_run = 0
@@ -149,6 +163,15 @@ class VadSegmenter:
             self._emit(trim_tail=True)
         elif len(self._segment) >= self._max_frames:
             self._soft_split()
+        elif (
+            self._on_draft is not None
+            and self._silence_run == 0
+            and self._speech_frames >= self._min_speech_frames
+            and len(self._segment) >= self._draft_min_frames
+            and self._frames_since_draft >= self._draft_interval_frames
+        ):
+            self._frames_since_draft = 0
+            self._on_draft(np.concatenate(self._segment))
 
     def _emit(self, trim_tail: bool) -> None:
         seg = self._segment
@@ -160,6 +183,7 @@ class VadSegmenter:
         self._probs = []
         self._in_speech = False
         self._silence_run = 0
+        self._frames_since_draft = 0
         if self._speech_frames >= self._min_speech_frames and seg:
             self._on_segment(np.concatenate(seg))
         self._speech_frames = 0
@@ -175,6 +199,7 @@ class VadSegmenter:
         self._probs = self._probs[cut:]
         self._speech_frames = sum(1 for q in self._probs if q >= self._end_th)
         self._silence_run = 0
+        self._frames_since_draft = 0
         for q in reversed(self._probs):
             if q < self._end_th:
                 self._silence_run += 1

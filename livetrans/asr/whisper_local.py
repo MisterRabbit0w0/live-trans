@@ -39,9 +39,16 @@ class LocalWhisper(AsrEngine):
     """``runtime`` selects the worker's Python ("" = the app's own)."""
 
     def __init__(self, model: str = "auto", device: str = "auto", runtime: str = "",
-                 worker_factory: Callable[[str], WorkerProcess] = WorkerProcess):
-        self._request = {"op": "load", "model": model, "device": device,
-                         "cuda": cuda_allowed(runtime)}
+                 worker_factory: Callable[[str], WorkerProcess] = WorkerProcess,
+                 *, language: str | None = None, hotwords: str = ""):
+        self._request = {
+            "op": "load",
+            "model": model,
+            "device": device,
+            "cuda": cuda_allowed(runtime),
+            "language": language,
+            "hotwords": hotwords,
+        }
         self._runtime = runtime
         self._factory = worker_factory
         self._lock = threading.Lock()
@@ -49,6 +56,7 @@ class LocalWhisper(AsrEngine):
         self._worker = None
         self.model_name = model
         self.device = device
+        self.supports_live_draft = False
         self._spawn()
 
     def _spawn(self):
@@ -66,10 +74,17 @@ class LocalWhisper(AsrEngine):
             worker.kill()
             raise
         self.model_name, self.device = reply["model"], reply["device"]
+        self.supports_live_draft = bool(reply.get("fast_streaming", False))
         # A crash after this point restarts with what actually loaded, not "auto".
         self._request.update(model=self.model_name, device=self.device)
 
-    def transcribe(self, audio: np.ndarray, language: str | None = None) -> AsrResult:
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        language: str | None = None,
+        *,
+        draft: bool = False,
+    ) -> AsrResult:
         payload = np.ascontiguousarray(audio, dtype=np.float32).tobytes()
         with self._lock:
             for attempt in range(RESTARTS + 1):
@@ -79,9 +94,12 @@ class LocalWhisper(AsrEngine):
                     if not self._worker.alive:
                         log.warning("模型进程已退出，正在重启")
                         self._spawn()
+                    header = {"op": "transcribe", "language": language}
+                    if draft:
+                        header["draft"] = True
                     reply = self._worker.request(
-                        {"op": "transcribe", "language": language}, payload,
-                        timeout=TRANSCRIBE_TIMEOUT)
+                        header, payload, timeout=TRANSCRIBE_TIMEOUT
+                    )
                 except WorkerError as error:
                     if error.kind not in ("WorkerExited", "WorkerTimeout"):
                         raise
@@ -92,9 +110,17 @@ class LocalWhisper(AsrEngine):
                     if attempt == RESTARTS:
                         raise
                     continue
+                if "device" in reply:
+                    self.device = reply["device"]
+                    self._request["device"] = self.device
+                if "fast_streaming" in reply:
+                    self.supports_live_draft = bool(reply["fast_streaming"])
                 return AsrResult(language=reply.get("language") or (language or ""),
                                  text=(reply.get("text") or "").strip())
         raise AssertionError("unreachable")
+
+    def transcribe_draft(self, audio: np.ndarray, language: str | None = None) -> AsrResult:
+        return self.transcribe(audio, language=language, draft=True)
 
     def close(self) -> None:
         self._closed = True

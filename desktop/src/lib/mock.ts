@@ -157,7 +157,11 @@ function setRuntime(next: CoreState["app"]["state"]) {
   emitState();
 }
 
-function refreshModels() {
+const SENSEVOICE_LANGS = new Set(["", "auto", "zh", "en", "ja", "ko", "yue"]);
+
+function refreshModels(language = "") {
+  const lang = language.trim().toLowerCase();
+  const preferred = SENSEVOICE_LANGS.has(lang) ? "sensevoice-small" : "small";
   state.models.state = "loading";
   state.models.busy = true;
   emitState();
@@ -166,10 +170,10 @@ function refreshModels() {
     state.models.busy = false;
     state.models.directory = "D:\\LiveTrans\\runtime\\models";
     state.models.writable = true;
-    state.models.recommended = "large-v3-turbo";
-    state.models.autoModel = "large-v3-turbo";
+    state.models.recommended = preferred;
+    state.models.autoModel = preferred;
     state.models.installed = [
-      { name: "large-v3-turbo", size: "1.6 GB" },
+      { name: "sensevoice-small", size: "239 MB" },
       { name: "small", size: "466 MB" },
     ];
     state.models.installedNames = state.models.installed.map((m) => m.name);
@@ -248,10 +252,23 @@ const METHODS: Record<
     emitState();
     return null;
   },
+  "app.toggleClickThrough": () => {
+    const next = !Boolean(state.app.subtitleClickThrough);
+    state.app.subtitleClickThrough = next;
+    state.app.committed.subtitle.click_through = next;
+    (state.settings.draft.subtitle as Record<string, unknown>).click_through =
+      next;
+    recomputeDirty();
+    emitState();
+    return null;
+  },
   "app.applySettings": () => {
     state.app.committed = stripSecrets(
       state.settings.draft,
     ) as unknown as CoreState["app"]["committed"];
+    state.app.subtitleClickThrough = Boolean(
+      state.app.committed.subtitle.click_through,
+    );
     state.settings.dirty = false;
     emitState();
     return null;
@@ -306,8 +323,8 @@ const METHODS: Record<
     emitState();
     return null;
   },
-  "models.refresh": () => {
-    refreshModels();
+  "models.refresh": (p) => {
+    refreshModels(String(p.language ?? ""));
     return null;
   },
   "models.download": (p) => {

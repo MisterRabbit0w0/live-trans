@@ -28,5 +28,7 @@ are made by the LiveTrans packaging scripts.
 - PyAV: <https://github.com/PyAV-Org/PyAV>; FFmpeg: <https://ffmpeg.org/legal.html>
 - Silero VAD: <https://github.com/snakers4/silero-vad>, MIT license.
 
-The bundled `livetrans/assets/silero_vad.onnx` is the VAD model. Whisper and
-translation models are not included; their licenses apply when downloaded.
+The bundled `livetrans/assets/silero_vad.onnx` is the VAD model. Speech
+recognition models (faster-whisper / SenseVoice-Small ONNX) and translation
+models are not included; their licenses (e.g. FunAudioLLM SenseVoice model
+license and OpenAI Whisper MIT license) apply when downloaded by the user.
