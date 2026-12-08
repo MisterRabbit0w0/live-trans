@@ -4,6 +4,13 @@
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。条目由
 release-please 根据 Conventional Commits 自动汇总，勿手工编辑已发布段落。
 
+## [0.3.0](https://github.com/MisterRabbit0w0/live-trans/compare/v0.2.0...v0.3.0) (2026-12-08)
+
+
+### Features
+
+* **v0.3:** pure-ONNX SenseVoice, live draft/final captions, ordered SSE translation & click-through overlay ([#42](https://github.com/MisterRabbit0w0/live-trans/issues/42)) ([34ac561](https://github.com/MisterRabbit0w0/live-trans/commit/34ac561c91f4ecd384f4b5505c1e0d79ab9b38c9))
+
 ## [0.2.0](https://github.com/MisterRabbit0w0/live-trans/compare/v0.1.0...v0.2.0) (2026-10-22)
 
 
