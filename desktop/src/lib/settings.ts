@@ -2,6 +2,8 @@
 import { call } from "./core";
 import { core } from "./store.svelte";
 
+const SECRET_PATHS = new Set(["asr.cloud_api_key", "translate.api_key"]);
+
 export function readPath(path: string): unknown {
   let node: unknown = core.state?.settings.draft;
   for (const key of path.split(".")) {
@@ -45,13 +47,19 @@ export function setValue(path: string, value: unknown): void {
   void call("settings.set", { path, value });
 }
 
-/** Maps a validation-failed path to the owning page index (Main.qml). */
+/** Maps a validation-failed or dirty path to the owning sidebar page index. */
 export function pageForPath(path: string): number {
   if (path.startsWith("audio_") && !path.startsWith("audio_gain_")) return 1;
-  if (path.startsWith("asr.") || path.startsWith("vad_") || path.startsWith("audio_gain_")) return 2;
+  if (
+    path.startsWith("asr.") ||
+    path.startsWith("vad_") ||
+    path.startsWith("audio_gain_")
+  ) {
+    return 2;
+  }
   if (path.startsWith("translate.")) return 3;
   if (path.startsWith("subtitle.")) return 4;
-  if (path.startsWith("record.")) return 5;
+  if (path.startsWith("record.")) return 6;
   return 6;
 }
 
@@ -65,4 +73,43 @@ export function needsAdvanced(path: string): boolean {
     path === "asr.live_draft" ||
     path === "asr.hotwords"
   );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Returns sidebar page indices that contain unsaved draft differences compared
+ * to the committed configuration. Secret keys (omitted from committed) are
+ * skipped so pristine drafts never produce false-positive dots.
+ */
+export function dirtyPages(
+  draft: Record<string, unknown> | null | undefined,
+  committed: Record<string, unknown> | null | undefined,
+): Set<number> {
+  const pages = new Set<number>();
+  if (!draft || !committed) return pages;
+
+  function walk(
+    d: Record<string, unknown>,
+    c: Record<string, unknown>,
+    prefix: string,
+  ): void {
+    const keys = new Set([...Object.keys(d), ...Object.keys(c)]);
+    for (const key of keys) {
+      const fullPath = prefix ? `${prefix}.${key}` : key;
+      if (SECRET_PATHS.has(fullPath)) continue;
+      const dv = d[key];
+      const cv = c[key];
+      if (isPlainObject(dv) && isPlainObject(cv)) {
+        walk(dv, cv, fullPath);
+      } else if (dv !== cv) {
+        pages.add(pageForPath(fullPath));
+      }
+    }
+  }
+
+  walk(draft, committed, "");
+  return pages;
 }

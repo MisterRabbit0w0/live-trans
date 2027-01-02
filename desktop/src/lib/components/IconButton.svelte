@@ -45,7 +45,8 @@
     border: none;
     border-radius: var(--lt-radius-sm);
     color: var(--md-sys-color-on-surface-variant);
-    cursor: pointer;
+    cursor: default;
+    user-select: none;
     flex: none;
   }
   .lt-icon-btn:hover:not(:disabled) {

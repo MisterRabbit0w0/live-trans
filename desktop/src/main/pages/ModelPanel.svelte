@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
 
   import Button from "../../lib/components/Button.svelte";
+  import Dialog from "../../lib/components/Dialog.svelte";
   import GlassPanel from "../../lib/components/GlassPanel.svelte";
   import Icon from "../../lib/components/Icon.svelte";
   import ProgressBar from "../../lib/components/ProgressBar.svelte";
@@ -13,6 +14,7 @@
 
   const runtime = $derived(readString("asr.runtime").trim());
   const language = $derived(readString("asr.language").trim() || "auto");
+  const device = $derived(readString("asr.device").trim() || "auto");
   const selected = $derived(readString("asr.model").trim());
   // "auto" resolves to the best installed model, so offer the recommended one.
   const wanted = $derived(
@@ -24,6 +26,8 @@
       : isInstalled(selected),
   );
 
+  let deleteTarget = $state<{ name: string; size: string } | null>(null);
+
   function isInstalled(name: string): boolean {
     return models?.installedNames.includes(name) ?? false;
   }
@@ -31,32 +35,44 @@
   let lastRequestedKey = "";
 
   function refresh() {
-    lastRequestedKey = `${runtime}|${language}`;
-    void call("models.refresh", { runtime, language });
+    lastRequestedKey = `${runtime}|${language}|${device}`;
+    void call("models.refresh", { runtime, language, device });
+  }
+
+  function confirmRemove() {
+    if (!deleteTarget) return;
+    const name = deleteTarget.name;
+    deleteTarget = null;
+    void call("models.remove", { runtime, name, language, device });
   }
 
   onMount(refresh);
 
-  // Debounce runtime path edits (600 ms), refresh promptly when source language changes,
-  // and catch up if a previous query was in flight when inputs changed.
+  // Debounce runtime path edits (600 ms), refresh promptly when source language
+  // or compute device changes, and catch up if a query was in flight.
   let prevRuntime: string | null = null;
   let prevLanguage: string | null = null;
+  let prevDevice: string | null = null;
   $effect(() => {
     const curRuntime = runtime;
     const curLanguage = language;
+    const curDevice = device;
     const busy = models?.busy ?? false;
-    const key = `${curRuntime}|${curLanguage}`;
+    const key = `${curRuntime}|${curLanguage}|${curDevice}`;
     if (prevRuntime === null) {
       prevRuntime = curRuntime;
       prevLanguage = curLanguage;
+      prevDevice = curDevice;
       return;
     }
     const runtimeChanged = curRuntime !== prevRuntime;
     const languageChanged = curLanguage !== prevLanguage;
+    const deviceChanged = curDevice !== prevDevice;
     prevRuntime = curRuntime;
     prevLanguage = curLanguage;
+    prevDevice = curDevice;
     if (busy || key === lastRequestedKey) return;
-    if (!runtimeChanged && !languageChanged) {
+    if (!runtimeChanged && !languageChanged && !deviceChanged) {
       refresh();
       return;
     }
@@ -79,8 +95,7 @@
             : "",
   );
   const statusError = $derived(
-    !!models?.error ||
-      (!ready && !!models?.directory && !models?.busy),
+    !!models?.error || (!ready && !!models?.directory && !models?.busy),
   );
 </script>
 
@@ -119,11 +134,10 @@
       <span class="size">{model.size}</span>
       <Button
         variant="quiet"
-        icon="close"
+        icon="trash"
         disabled={models?.busy}
         label="删除模型 {model.name}"
-        onclick={() =>
-          void call("models.remove", { runtime, name: model.name, language })}
+        onclick={() => (deleteTarget = model)}
       >
         删除
       </Button>
@@ -165,13 +179,32 @@
           !models.writable ||
           isInstalled(wanted)}
         onclick={() =>
-          void call("models.download", { runtime, name: wanted, language })}
+          void call("models.download", {
+            runtime,
+            name: wanted,
+            language,
+            device,
+          })}
       >
         下载 {wanted}
       </Button>
     {/if}
   </div>
 </GlassPanel>
+
+<Dialog
+  open={deleteTarget !== null}
+  title="确认删除本地模型？"
+  onclose={() => (deleteTarget = null)}
+>
+  {#if deleteTarget}
+    将从磁盘删除模型「{deleteTarget.name}」（{deleteTarget.size}），之后再次使用需重新下载。
+  {/if}
+  {#snippet actions()}
+    <Button variant="raised" onclick={() => (deleteTarget = null)}>取消</Button>
+    <Button variant="danger" onclick={confirmRemove}>确认删除</Button>
+  {/snippet}
+</Dialog>
 
 <style>
   .head {
@@ -213,6 +246,7 @@
   .size {
     font-size: 12px;
     color: var(--md-sys-color-on-surface-variant);
+    font-variant-numeric: tabular-nums;
   }
   .empty {
     margin: 0;
@@ -222,6 +256,7 @@
   .download-text {
     margin: 0 0 6px;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
   .status-row {
     display: flex;

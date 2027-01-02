@@ -36,6 +36,7 @@
     path?: string;
     hint?: string;
     suffix?: string;
+    reserveSuffix?: boolean;
     value: number;
     minimum?: number;
     maximum?: number;
@@ -50,6 +51,7 @@
     path = "",
     hint = "",
     suffix = "",
+    reserveSuffix = false,
     value,
     minimum = 0,
     maximum = 100,
@@ -134,7 +136,9 @@
         }
       }}
     />
-    {#if suffix}<span class="suffix">{suffix}</span>{/if}
+    {#if suffix || reserveSuffix}
+      <span class="suffix" aria-hidden={!suffix || undefined}>{suffix}</span>
+    {/if}
   </div>
   <SettingHint {path} {hint} id={hintId} />
 </div>
@@ -235,12 +239,14 @@
     text-align: center;
     font-size: 13px;
     font-family: inherit;
+    font-variant-numeric: tabular-nums;
     color: inherit;
   }
   .number:focus {
     outline: none;
   }
   .suffix {
+    min-width: 24px;
     width: 24px;
     font-size: 12px;
     color: var(--md-sys-color-on-surface-variant);

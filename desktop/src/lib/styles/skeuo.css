@@ -146,6 +146,34 @@ html[data-contrast="high"] .lt-primary {
   border-color: var(--md-sys-color-on-primary);
 }
 
+/* ---- Danger button (.lt-danger) -------------------------------------- */
+.lt-danger {
+  background: var(--md-sys-color-error);
+  color: var(--md-sys-color-on-error);
+  border: 1px solid transparent;
+  border-radius: var(--lt-radius-control);
+  box-shadow: none;
+  transition:
+    background-color var(--lt-fast) var(--lt-ease),
+    border-color var(--lt-fast) var(--lt-ease),
+    opacity var(--lt-fast) var(--lt-ease);
+}
+
+.lt-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--md-sys-color-error) 88%, white);
+  box-shadow: none;
+}
+
+.lt-danger:active:not(:disabled) {
+  background: color-mix(in oklab, var(--md-sys-color-error) 82%, black);
+  box-shadow: none;
+}
+
+html[data-contrast="high"] .lt-danger {
+  background: var(--md-sys-color-error);
+  border-color: var(--md-sys-color-on-error);
+}
+
 /* ---- Quiet button (.lt-quiet) ---------------------------------------- */
 .lt-quiet {
   background: transparent;
@@ -282,4 +310,27 @@ html[data-contrast="high"] .lt-nav-item[aria-current="page"] {
 .lt-led[data-state="stopping"] {
   background: var(--md-sys-color-primary);
   box-shadow: none;
+}
+
+/* Forced colors: preserve primary vs secondary and active vs inactive hierarchy. */
+@media (forced-colors: active) {
+  .lt-btn.lt-primary:not(:disabled) {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+  }
+  .lt-btn.lt-primary:not(:disabled) .icon {
+    color: HighlightText !important;
+  }
+  button[aria-pressed="true"]:not(:disabled) {
+    forced-color-adjust: none;
+    background: Highlight !important;
+    color: HighlightText !important;
+    border-color: Highlight !important;
+  }
+  button[aria-pressed="true"]:not(:disabled) .icon,
+  button[aria-pressed="true"]:not(:disabled) span {
+    color: HighlightText !important;
+  }
 }

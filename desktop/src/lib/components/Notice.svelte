@@ -15,7 +15,9 @@
   role={error ? "alert" : "status"}
 >
   <span class="text">{message}</span>
-  <Button variant="quiet" onclick={() => ondismiss?.()}>关闭</Button>
+  {#if ondismiss}
+    <Button variant="quiet" onclick={ondismiss}>关闭</Button>
+  {/if}
 </div>
 
 <style>
@@ -27,7 +29,8 @@
     border-radius: var(--lt-radius-control);
     background: var(--md-sys-color-secondary-container);
     color: var(--md-sys-color-on-secondary-container);
-    border: 1px solid color-mix(in oklab, var(--md-sys-color-secondary-container) 80%, black);
+    border: 1px solid
+      color-mix(in oklab, var(--md-sys-color-outline-variant) 90%, transparent);
     font-size: 13px;
   }
   .notice.error {
@@ -37,5 +40,6 @@
   }
   .text {
     flex: 1;
+    user-select: text;
   }
 </style>

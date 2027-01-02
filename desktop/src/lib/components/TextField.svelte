@@ -11,6 +11,7 @@
     label?: string;
     path?: string;
     hint?: string;
+    placeholder?: string;
     value: string;
     secret?: boolean;
     disabled?: boolean;
@@ -20,6 +21,7 @@
     label = "",
     path = "",
     hint = "",
+    placeholder = "",
     value,
     secret = false,
     disabled = false,
@@ -48,6 +50,7 @@
       id={uid}
       data-path={path || undefined}
       type={secret && !revealed ? "password" : "text"}
+      placeholder={placeholder || undefined}
       {disabled}
       value={local}
       aria-invalid={!!error || undefined}
@@ -98,5 +101,8 @@
     color: inherit;
     height: 38px;
     outline: none;
+  }
+  input::placeholder {
+    color: var(--md-sys-color-outline);
   }
 </style>

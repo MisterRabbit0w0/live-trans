@@ -2,27 +2,28 @@
  * Async ``records.summarize`` job tracking, one tracker per viewed record.
  *
  * Contract (shared with the core):
- * - ``records.summarize`` returns ``{status: "queued" | "running", mode}``
+ * - ``records.summarize`` returns ``{status: "done", cached: true, summary}``
+ *   on cache hit, or ``{status: "queued" | "running", record_id, mode}``
  *   immediately; the result arrives later as a ``record.summary`` event with
- *   ``{record_id, mode, status: "done" | "error", summary?, error?}``.
+ *   ``{record_id, mode, status: "queued" | "running" | "done" | "error" | "cancelled", summary?, error?}``.
  * - ``records.summary`` GET ``{record_id, mode}`` restores an in-flight or
  *   finished job after navigating back to the page.
- * - Submitting the same record+mode while running returns ``running`` and
- *   must not spawn a second task.
+ * - ``records.summary.cancel`` ``{record_id, mode}`` cancels active generation.
+ * - Submitting the same record+mode while queued/running is blocked.
  *
  * The bridge is injected so the tracker is testable without Tauri.
  */
-import type { CoreEvent } from "./core";
+import type { CoreEvent, SummaryRecord } from "./core";
 
-export type SummaryStatus = "idle" | "running" | "done" | "error";
+export type SummaryStatus =
+  | "idle"
+  | "queued"
+  | "running"
+  | "done"
+  | "error"
+  | "cancelled";
 
-export interface SummaryResult {
-  content: string;
-  mode: string;
-  model: string;
-  created_at: number;
-  utterance_count: number;
-}
+export type SummaryResult = SummaryRecord;
 
 export interface SummaryJob {
   mode: string;
@@ -34,6 +35,14 @@ export interface SummaryJob {
 export interface SummaryBridge {
   call<T>(method: string, params?: Record<string, unknown>): Promise<T>;
   onEvent(cb: (event: CoreEvent) => void): Promise<() => void>;
+}
+
+function isActiveStatus(status: SummaryStatus | undefined): boolean {
+  return status === "queued" || status === "running";
+}
+
+function isTerminalStatus(status: SummaryStatus | undefined): boolean {
+  return status === "done" || status === "error" || status === "cancelled";
 }
 
 function errorText(payload: Record<string, unknown>): string {
@@ -51,6 +60,8 @@ export class SummaryTracker {
   recordName = $state<string | null>(null);
   /** mode -> job for the current record. */
   jobs = $state<Record<string, SummaryJob>>({});
+  /** mode -> cached/completed summary for the current record. */
+  summaries = $state<Record<string, SummaryResult>>({});
 
   private readonly bridge: SummaryBridge;
   private readonly onDone?: (mode: string, summary: SummaryResult) => void;
@@ -78,19 +89,43 @@ export class SummaryTracker {
     this.unlisten = null;
   }
 
-  /** Switch the tracked record; unrelated in-flight jobs are dropped. */
+  /** Switch the tracked record; unrelated in-flight jobs and caches are dropped. */
   select(name: string | null): void {
     if (name === this.recordName) return;
     this.recordName = name;
     this.jobs = {};
+    this.summaries = {};
+  }
+
+  /** Seed cached per-mode summaries loaded from ``records.get``. */
+  seed(
+    map?: Record<string, SummaryResult> | null,
+    fallback?: SummaryResult | null,
+  ): void {
+    const next: Record<string, SummaryResult> = { ...(map ?? {}) };
+    if (fallback) {
+      const mode = fallback.mode || "minutes";
+      if (!next[mode]) next[mode] = fallback;
+    }
+    this.summaries = next;
   }
 
   job(mode: string): SummaryJob | undefined {
     return this.jobs[mode];
   }
 
+  summaryFor(mode: string): SummaryResult | null {
+    return this.jobs[mode]?.summary ?? this.summaries[mode] ?? null;
+  }
+
+  isActive(mode: string): boolean {
+    return isActiveStatus(this.jobs[mode]?.status);
+  }
+
   get runningModes(): string[] {
-    return Object.keys(this.jobs).filter((m) => this.jobs[m].status === "running");
+    return Object.keys(this.jobs).filter((m) =>
+      isActiveStatus(this.jobs[m].status),
+    );
   }
 
   get anyRunning(): boolean {
@@ -99,29 +134,42 @@ export class SummaryTracker {
 
   /**
    * Submit ``records.summarize``; returns false when this record+mode is
-   * already running (single-flight guard).
+   * already queued or running (single-flight guard).
    */
   async submit(mode: string, force = false): Promise<boolean> {
     const name = this.recordName;
     if (!name) return false;
-    if (this.jobs[mode]?.status === "running") return false;
-    this.jobs = {
-      ...this.jobs,
-      [mode]: { mode, status: "running", error: "", summary: null },
+    if (this.isActive(mode)) return false;
+
+    const initialJob: SummaryJob = {
+      mode,
+      status: "queued",
+      error: "",
+      summary: null,
     };
+    this.jobs = { ...this.jobs, [mode]: initialJob };
+
     try {
-      const res = (await this.bridge.call<Record<string, unknown>>(
-        "records.summarize",
-        { name, mode, force },
-      )) ?? {};
+      const res =
+        (await this.bridge.call<Record<string, unknown>>("records.summarize", {
+          name,
+          mode,
+          force,
+        })) ?? {};
       if (this.recordName !== name) return true;
+
       if (res.status === "done" && res.summary) {
-        // Defensive: a synchronous core may return the finished summary.
         this.settle(mode, "done", { summary: res.summary });
       } else if (res.status === "error") {
         this.settle(mode, "error", res);
+      } else if (res.status === "cancelled") {
+        this.settle(mode, "cancelled", res);
+      } else if (res.status === "queued" || res.status === "running") {
+        // Don't regress if an event already transitioned this job to terminal.
+        if (this.jobs[mode] === initialJob) {
+          this.settle(mode, res.status, res);
+        }
       }
-      // "queued"/"running": the record.summary event carries the result.
       return true;
     } catch (err) {
       if (this.recordName === name) {
@@ -133,22 +181,52 @@ export class SummaryTracker {
     }
   }
 
+  /** Cancel an active summary generation job via ``records.summary.cancel``. */
+  async cancel(recordId: string, mode: string): Promise<boolean> {
+    if (!recordId || !mode) return false;
+    try {
+      await this.bridge.call("records.summary.cancel", {
+        record_id: recordId,
+        mode,
+      });
+      if (this.recordName === recordId && this.isActive(mode)) {
+        this.settle(mode, "cancelled", {});
+      }
+      return true;
+    } catch (err) {
+      if (this.recordName === recordId) {
+        this.settle(mode, "error", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return false;
+    }
+  }
+
   /** Restore in-flight/finished state for a mode after navigation. */
   async refresh(mode: string): Promise<void> {
     const name = this.recordName;
     if (!name) return;
     try {
-      const res = (await this.bridge.call<Record<string, unknown>>(
-        "records.summary",
-        { record_id: name, mode },
-      )) ?? {};
+      const res =
+        (await this.bridge.call<Record<string, unknown>>("records.summary", {
+          record_id: name,
+          mode,
+        })) ?? {};
       if (this.recordName !== name) return;
       const status = res.status;
-      if (status === "running" || status === "done" || status === "error") {
-        // A newer event already won; don't overwrite it with a stale GET.
+      if (
+        status === "queued" ||
+        status === "running" ||
+        status === "done" ||
+        status === "error" ||
+        status === "cancelled"
+      ) {
+        // A newer event already won; don't overwrite a terminal state with a stale GET.
         const existing = this.jobs[mode];
-        if (existing && existing.status !== "running" && status === "running")
+        if (existing && isTerminalStatus(existing.status) && isActiveStatus(status)) {
           return;
+        }
         this.settle(mode, status, res);
       }
     } catch {
@@ -167,9 +245,13 @@ export class SummaryTracker {
       else return;
     }
     const status = payload.status;
-    if (status === "queued" || status === "running") {
-      this.settle(mode, "running", payload);
-    } else if (status === "done" || status === "error") {
+    if (
+      status === "queued" ||
+      status === "running" ||
+      status === "done" ||
+      status === "error" ||
+      status === "cancelled"
+    ) {
       this.settle(mode, status, payload);
     }
   }
@@ -180,7 +262,9 @@ export class SummaryTracker {
     payload: Record<string, unknown>,
   ): void {
     const summary =
-      status === "done" ? ((payload.summary ?? null) as SummaryResult | null) : null;
+      status === "done"
+        ? ((payload.summary ?? null) as SummaryResult | null)
+        : null;
     const job: SummaryJob = {
       mode,
       status,
@@ -188,6 +272,9 @@ export class SummaryTracker {
       summary,
     };
     this.jobs = { ...this.jobs, [mode]: job };
-    if (status === "done" && summary) this.onDone?.(mode, summary);
+    if (status === "done" && summary) {
+      this.summaries = { ...this.summaries, [mode]: summary };
+      this.onDone?.(mode, summary);
+    }
   }
 }

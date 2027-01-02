@@ -13,6 +13,13 @@
   let box: HTMLElement | undefined = $state();
   let restoreTo: HTMLElement | null = null;
 
+  /** Move the modal scrim to <body> so scroll-container masks or transforms
+      can never clip or offset a position:fixed dialog. */
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return { destroy: () => node.remove() };
+  }
+
   $effect(() => {
     if (open) {
       restoreTo = document.activeElement as HTMLElement | null;
@@ -57,7 +64,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if open}
-  <div class="scrim">
+  <div class="scrim" use:portal>
     <div
       bind:this={box}
       class="dialog"

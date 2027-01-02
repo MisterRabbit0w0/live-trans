@@ -63,7 +63,34 @@
   function positionPopup() {
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    popupStyle = `left:${rect.left}px;top:${rect.bottom + 4}px;width:${rect.width}px`;
+    const gap = 4;
+    const margin = 12;
+    const ROW_HEIGHT = 34;
+    const CHROME = 8; // 3px top/bottom padding + 1px top/bottom border
+    const MAX_ROWS = 7; // 7 * 34 + 8 = 246px
+    const maxPopupHeight = MAX_ROWS * ROW_HEIGHT + CHROME;
+    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
+    const spaceAbove = rect.top - margin - gap;
+    const flipUp =
+      rect.bottom + maxPopupHeight > window.innerHeight - margin &&
+      spaceAbove > spaceBelow;
+
+    function snapHeight(available: number): number {
+      const rows = Math.max(
+        2,
+        Math.min(MAX_ROWS, Math.floor((available - CHROME) / ROW_HEIGHT)),
+      );
+      return rows * ROW_HEIGHT + CHROME;
+    }
+
+    if (flipUp) {
+      const maxHeight = snapHeight(spaceAbove);
+      const bottom = Math.max(margin, Math.round(window.innerHeight - rect.top + gap));
+      popupStyle = `left:${rect.left}px;bottom:${bottom}px;width:${rect.width}px;max-height:${maxHeight}px`;
+    } else {
+      const maxHeight = snapHeight(spaceBelow);
+      popupStyle = `left:${rect.left}px;top:${rect.bottom + gap}px;width:${rect.width}px;max-height:${maxHeight}px`;
+    }
   }
 
   function show() {
@@ -334,7 +361,7 @@
     min-height: 40px;
     border-radius: var(--lt-radius-control);
     padding: 0 6px 0 12px;
-    cursor: pointer;
+    cursor: default;
     position: relative;
   }
   .trigger[aria-disabled] {
@@ -372,38 +399,39 @@
     border: none;
     background: transparent;
     color: var(--md-sys-color-on-surface-variant);
-    cursor: pointer;
+    cursor: default;
     border-radius: var(--lt-radius-sm);
   }
   .popup {
     /* fixed so the popup escapes the page scroll area's overflow clipping */
     position: fixed;
     z-index: 60;
+    box-sizing: border-box;
     margin: 0;
-    padding: 4px;
+    padding: 3px 4px;
     list-style: none;
-    max-height: 270px;
+    max-height: 246px;
     overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--md-sys-color-outline) transparent;
     border-radius: var(--lt-radius-popup);
-    background: color-mix(
-      in oklab,
-      var(--md-sys-color-surface-container-high) 92%,
-      transparent
-    );
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: var(--md-sys-color-surface-container-high);
     border: 1px solid var(--md-sys-color-outline-variant);
-    box-shadow: 0 4px 16px -4px rgb(0 0 0 / 0.2);
+    box-shadow: none;
   }
   :global(html[data-material="solid"]) .popup,
   :global(html[data-contrast="high"]) .popup {
     background: var(--md-sys-color-surface-container-high);
-    backdrop-filter: none;
+    border-color: var(--md-sys-color-outline);
   }
   .popup li {
-    padding: 8px 12px;
+    box-sizing: border-box;
+    height: 34px;
+    line-height: 34px;
+    padding: 0 12px;
     border-radius: var(--lt-radius-sm);
-    cursor: pointer;
+    cursor: default;
+    user-select: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

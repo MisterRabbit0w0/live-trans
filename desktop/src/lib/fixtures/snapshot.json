@@ -6,6 +6,9 @@
       "statusDetail": "确认声音来源和模型后，点击开始翻译。",
       "busy": false,
       "recording": false,
+      "translating": false,
+      "translateEnabled": true,
+      "recordEnabled": false,
       "subtitleVisible": false,
       "subtitleClickThrough": false,
       "notice": "",
@@ -26,9 +29,16 @@
           "language": "auto"
         },
         "translate": {
+          "enabled": true,
+          "backend": "openai",
           "base_url": "http://localhost:11434/v1",
           "model": "qwen2.5:7b-instruct",
-          "target_language": "中文"
+          "local_model": "auto",
+          "local_device": "auto",
+          "draft_translate": true,
+          "target_language": "中文",
+          "style": "live",
+          "glossary": ""
         },
         "subtitle": {
           "font_size": 22,
@@ -47,7 +57,8 @@
           "reduce_transparency": false
         },
         "record": {
-          "enabled": false
+          "enabled": false,
+          "summary_max_chars": 120000
         },
         "vad_silence_ms": 350,
         "vad_max_segment_s": 5.5,
@@ -92,10 +103,17 @@
           "language": "auto"
         },
         "translate": {
+          "enabled": true,
+          "backend": "openai",
           "base_url": "http://localhost:11434/v1",
           "api_key": "ollama",
           "model": "qwen2.5:7b-instruct",
-          "target_language": "中文"
+          "local_model": "auto",
+          "local_device": "auto",
+          "draft_translate": true,
+          "target_language": "中文",
+          "style": "live",
+          "glossary": ""
         },
         "subtitle": {
           "font_size": 22,
@@ -114,7 +132,8 @@
           "reduce_transparency": false
         },
         "record": {
-          "enabled": false
+          "enabled": false,
+          "summary_max_chars": 120000
         },
         "vad_silence_ms": 350,
         "vad_max_segment_s": 5.5,
@@ -213,6 +232,77 @@
       "autoModel": "",
       "installed": [],
       "installedNames": [],
+      "target": "",
+      "progress": -1.0,
+      "progressText": ""
+    },
+    "translateModels": {
+      "state": "idle",
+      "busy": false,
+      "error": "",
+      "directory": "D:\\LiveTrans\\runtime\\translate-models",
+      "writable": true,
+      "recommended": "ct2-nllb-200-distilled-600m",
+      "installedNames": [
+        "ct2-opus-en-zh"
+      ],
+      "catalog": [
+        {
+          "name": "ct2-opus-en-zh",
+          "label": "OPUS-MT 英译中",
+          "tier": "fast",
+          "arch": "seq2seq",
+          "sizeHint": "~85 MB",
+          "languages": "英 → 中",
+          "installed": true,
+          "installedSize": "84.6 MB",
+          "downloadable": false
+        },
+        {
+          "name": "ct2-nllb-200-distilled-600m",
+          "label": "NLLB-200 600M 多语",
+          "tier": "fast",
+          "arch": "seq2seq",
+          "sizeHint": "~620 MB",
+          "languages": "200+ 语种",
+          "installed": false,
+          "installedSize": "",
+          "downloadable": true
+        },
+        {
+          "name": "ct2-hy-mt3-1.8b-mt",
+          "label": "Hy-MT3-1.8B 专用同传",
+          "tier": "quality",
+          "arch": "causal",
+          "sizeHint": "~1.7 GB",
+          "languages": "100+ 语种专用翻译底座",
+          "installed": false,
+          "installedSize": "",
+          "downloadable": false
+        },
+        {
+          "name": "ct2-qwen3.5-0.8b-mt",
+          "label": "Qwen3.5-0.8B 极速同传",
+          "tier": "quality",
+          "arch": "causal",
+          "sizeHint": "~720 MB",
+          "languages": "2026 超轻口语同传",
+          "installed": false,
+          "installedSize": "",
+          "downloadable": false
+        },
+        {
+          "name": "ct2-qwen2.5-0.5b-mt",
+          "label": "Qwen2.5 0.5B 口语翻译",
+          "tier": "quality",
+          "arch": "causal",
+          "sizeHint": "~360 MB",
+          "languages": "中/英/日/韩等",
+          "installed": false,
+          "installedSize": "",
+          "downloadable": false
+        }
+      ],
       "target": "",
       "progress": -1.0,
       "progressText": ""

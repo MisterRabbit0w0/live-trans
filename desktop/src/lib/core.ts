@@ -1,7 +1,6 @@
 /** Typed bridge to the Python core over the Rust shell's stdio JSON-RPC. */
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 /** Outside Tauri (plain browser / visual QA) the mock core answers instead. */
 const inTauri =
@@ -25,13 +24,62 @@ export interface Choice {
   value: string;
 }
 
+export interface TranslateTestResult {
+  ok: boolean;
+  latency_ms: number;
+  sample: string;
+  error_kind: string;
+  message: string;
+}
+
+export interface TranslateModelsResult {
+  ok: boolean;
+  models: string[];
+  latency_ms: number;
+  message: string;
+}
+
+export interface AudioLevel {
+  rms_db: number;
+  vad_prob: number;
+  in_speech: boolean;
+}
+
+export type ExportFormat = "md" | "srt" | "vtt" | "txt";
+export type ExportTrack = "bilingual" | "translation" | "original";
+
+export interface ExportResult {
+  filename: string;
+  content: string;
+  format: string;
+}
+
+export interface SummaryRecord {
+  content: string;
+  mode: string;
+  model: string;
+  created_at: number;
+  utterance_count: number;
+}
+
 /** Mirrors AppController.snapshot() — camelCase keys, secrets stripped. */
 export interface CommittedConfig {
   audio_source_mode: string;
   audio_device: string;
   audio_process_name: string;
   asr: Record<string, unknown>;
-  translate: Record<string, unknown>;
+  translate: {
+    enabled?: boolean;
+    backend?: "openai" | "local" | "hybrid";
+    base_url?: string;
+    model?: string;
+    local_model?: string;
+    local_device?: "auto" | "cpu" | "cuda";
+    draft_translate?: boolean;
+    target_language?: string;
+    style?: string;
+    glossary?: string;
+  } & Record<string, unknown>;
   subtitle: {
     font_size: number;
     show_original: boolean;
@@ -41,10 +89,15 @@ export interface CommittedConfig {
     click_through?: boolean;
   };
   ui: Record<string, unknown> & { theme: string; accent: string };
-  record: { enabled: boolean };
+  record: {
+    enabled: boolean;
+    summary_max_chars?: number;
+  } & Record<string, unknown>;
   vad_silence_ms: number;
   vad_max_segment_s: number;
   vad_min_speech_ms: number;
+  vad_threshold?: number;
+  audio_gain_enabled?: boolean;
 }
 
 export interface AppState {
@@ -53,11 +106,11 @@ export interface AppState {
   statusDetail: string;
   busy: boolean;
   recording: boolean;
-  translating?: boolean;
-  translateEnabled?: boolean;
-  recordEnabled?: boolean;
+  translating: boolean;
+  translateEnabled: boolean;
+  recordEnabled: boolean;
   subtitleVisible: boolean;
-  subtitleClickThrough?: boolean;
+  subtitleClickThrough: boolean;
   notice: string;
   noticeIsError: boolean;
   committed: CommittedConfig;
@@ -95,10 +148,37 @@ export interface ModelsState {
   progressText: string;
 }
 
+export interface LocalTranslateModelItem {
+  name: string;
+  label: string;
+  tier: "fast" | "quality";
+  arch: "seq2seq" | "causal";
+  sizeHint: string;
+  languages: string;
+  installed: boolean;
+  installedSize: string;
+  downloadable?: boolean;
+}
+
+export interface LocalTranslateModelsState {
+  state: "idle" | "downloading" | "deleting";
+  busy: boolean;
+  error: string;
+  directory: string;
+  writable: boolean;
+  recommended: string;
+  installedNames: string[];
+  catalog: LocalTranslateModelItem[];
+  target: string;
+  progress: number;
+  progressText: string;
+}
+
 export interface CoreState {
   app: AppState;
   settings: SettingsState;
   models: ModelsState;
+  translateModels?: LocalTranslateModelsState;
 }
 
 export interface SubtitleRow {
@@ -108,6 +188,7 @@ export interface SubtitleRow {
   language: string;
   draft?: boolean;
   streaming?: boolean;
+  unstable?: string;
 }
 
 export interface CoreEvent {
@@ -143,18 +224,9 @@ export function restartCore(): Promise<void> {
   return mock().then((m) => m.restartCore());
 }
 
-/** Show/focus the control center (tray "打开控制中心" equivalent). */
+/** Show/unminimize/focus the control center via native RPC. */
 export async function showControlCenter(): Promise<void> {
-  if (inTauri) {
-    const win = await WebviewWindow.getByLabel("main");
-    if (win) {
-      await win.show();
-      await win.unminimize();
-      await win.setFocus();
-    }
-    return;
-  }
-  await mock().then((m) => m.call("app.showControlCenter"));
+  await call("app.showControlCenter");
 }
 
 export function setMaterial(

@@ -20,7 +20,7 @@
   import IconButton from "../lib/components/IconButton.svelte";
   import Notice from "../lib/components/Notice.svelte";
   import { call, onEvent, restartCore } from "../lib/core";
-  import { needsAdvanced, pageForPath } from "../lib/settings";
+  import { dirtyPages, needsAdvanced, pageForPath } from "../lib/settings";
   import { core, resync } from "../lib/store.svelte";
   import { initAppearance } from "../lib/theme/appearance.svelte";
   import Audio from "./pages/Audio.svelte";
@@ -47,7 +47,7 @@
   ];
 
   const STATE_LABEL: Record<string, string> = {
-    running: "正在翻译",
+    running: "正在运行",
     paused: "已暂停",
     starting: "准备中",
     stopping: "停止中",
@@ -78,8 +78,12 @@
         : 0;
   }
 
+  const isWorkbench = $derived(currentPage === 5);
+
   $effect(() => {
     void currentPage;
+    void showFooter;
+    if (isWorkbench) return;
     const el = scrollEl;
     if (!el) return;
     const observer = new ResizeObserver(updateFades);
@@ -93,6 +97,39 @@
   const settings = $derived(core.state?.settings);
   const dirty = $derived(settings?.dirty ?? false);
   const busy = $derived(app?.busy ?? false);
+  const showFooter = $derived(dirty);
+
+  const dirtyPageSet = $derived(
+    dirty
+      ? dirtyPages(
+          settings?.draft,
+          app?.committed as Record<string, unknown> | undefined,
+        )
+      : new Set<number>(),
+  );
+
+  const runtimeState = $derived(app?.state ?? "idle");
+  const isRunning = $derived(runtimeState === "running");
+  const isPaused = $derived(runtimeState === "paused");
+  const translateEnabled = $derived(
+    app?.translateEnabled ??
+      Boolean(app?.committed?.translate?.enabled ?? true),
+  );
+  const recordEnabled = $derived(
+    app?.recordEnabled ?? Boolean(app?.committed?.record?.enabled ?? false),
+  );
+  const modeBadge = $derived(
+    translateEnabled && recordEnabled
+      ? "翻译 · 记录"
+      : translateEnabled
+        ? "双语翻译"
+        : recordEnabled
+          ? "识别 · 记录"
+          : "仅识别",
+  );
+  const dockActionLabel = $derived(
+    isRunning ? "暂停" : isPaused ? "继续" : "开始",
+  );
 
   function navigate(index: number) {
     if (index === currentPage) return;
@@ -124,10 +161,12 @@
     if (!event.ctrlKey) return;
     if (event.key === ",") {
       event.preventDefault();
-      navigate(5);
+      navigate(6);
     } else if (event.key === "Enter") {
-      event.preventDefault();
-      void call("app.applySettings");
+      if (dirty && !busy) {
+        event.preventDefault();
+        void call("app.applySettings");
+      }
     } else if (event.key.toLowerCase() === "q") {
       event.preventDefault();
       void call("app.requestQuit");
@@ -136,7 +175,7 @@
 
   async function toggleMaximize() {
     if (!win) return;
-    (await win.isMaximized()) ? await win.unmaximize() : await win.maximize();
+    await win.toggleMaximize();
   }
 
   function startResize(direction: ResizeDirection) {
@@ -196,27 +235,66 @@
 
   <div class="body">
     <nav class="sidebar lt-panel lt-frost" aria-label="主导航">
-      {#each PAGES as page, index (index)}
-        <button
-          class="lt-nav-item nav"
-          aria-current={index === currentPage ? "page" : undefined}
-          onclick={() => navigate(index)}
-        >
-          <Icon name={page.symbol} size={18} />
-          <span>{page.title}</span>
-        </button>
-      {/each}
+      <div class="nav-list">
+        {#each PAGES as page, index (index)}
+          <button
+            class="lt-nav-item nav"
+            aria-current={index === currentPage ? "page" : undefined}
+            onclick={() => navigate(index)}
+          >
+            <Icon name={page.symbol} size={18} />
+            <span class="nav-label">{page.title}</span>
+            {#if dirtyPageSet.has(index)}
+              <span
+                class="nav-dirty"
+                title="此页有未应用的修改"
+                aria-label="有未应用的修改"
+              ></span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+
       <div class="spacer"></div>
       <div class="separator"></div>
-      <div class="status">
-        <span class="lt-led" data-state={app?.state ?? "idle"}></span>
-        <span class="status-label">
-          {STATE_LABEL[app?.state ?? "idle"]}
-        </span>
+
+      <div class="transport-dock" aria-label="快速会话控制">
+        <div class="dock-status">
+          <span class="lt-led" data-state={runtimeState}></span>
+          <div class="dock-text">
+            <span class="status-label">{STATE_LABEL[runtimeState]}</span>
+            <span class="mode-sub">{modeBadge}</span>
+          </div>
+        </div>
+        <div class="dock-actions">
+          <button
+            type="button"
+            class="dock-btn"
+            class:running={isRunning}
+            disabled={busy}
+            aria-label="{dockActionLabel}实时会话"
+            title="{dockActionLabel}实时会话"
+            onclick={() => void call("app.togglePause")}
+          >
+            <Icon name={isRunning ? "pause" : "play"} size={14} />
+            <span>{dockActionLabel}</span>
+          </button>
+          <button
+            type="button"
+            class="dock-icon-btn"
+            class:active={app?.subtitleVisible}
+            aria-pressed={app?.subtitleVisible ?? false}
+            aria-label={app?.subtitleVisible ? "隐藏悬浮字幕" : "显示悬浮字幕"}
+            title={app?.subtitleVisible ? "隐藏悬浮字幕" : "显示悬浮字幕"}
+            onclick={() => void call("app.toggleSubtitles")}
+          >
+            <Icon name={app?.subtitleVisible ? "subtitles" : "eye-off"} size={15} />
+          </button>
+        </div>
       </div>
     </nav>
 
-    <div class="content">
+    <div class="content" class:fullbleed={isWorkbench}>
       {#if core.exited !== null}
         <div class="exited-row">
           <Notice error message="核心进程已退出" />
@@ -238,54 +316,56 @@
         />
       {/if}
 
-      <div
-        class="scroll"
-        bind:this={scrollEl}
-        onscroll={updateFades}
-        style:--lt-fade-top="{fadeTop}px"
-        style:--lt-fade-bottom="{fadeBottom}px"
-      >
-        {#key currentPage}
-          <div class="page">
-            {#if currentPage === 0}
-              <Overview onnavigate={navigate} />
-            {:else if currentPage === 1}
-              <Audio />
-            {:else if currentPage === 2}
-              <Asr bind:advanced={asrAdvanced} />
-            {:else if currentPage === 3}
-              <Translation />
-            {:else if currentPage === 4}
-              <Subtitle />
-            {:else if currentPage === 5}
-              <Records />
-            {:else}
-              <General />
-            {/if}
-          </div>
-        {/key}
-      </div>
+      {#if isWorkbench}
+        <div class="workbench">
+          <Records />
+        </div>
+      {:else}
+        <div
+          class="scroll"
+          class:has-footer={showFooter}
+          bind:this={scrollEl}
+          onscroll={updateFades}
+          style:--lt-fade-top="{fadeTop}px"
+          style:--lt-fade-bottom="{fadeBottom}px"
+        >
+          {#key currentPage}
+            <div class="page">
+              {#if currentPage === 0}
+                <Overview onnavigate={navigate} />
+              {:else if currentPage === 1}
+                <Audio />
+              {:else if currentPage === 2}
+                <Asr bind:advanced={asrAdvanced} />
+              {:else if currentPage === 3}
+                <Translation />
+              {:else if currentPage === 4}
+                <Subtitle />
+              {:else}
+                <General />
+              {/if}
+            </div>
+          {/key}
+        </div>
+      {/if}
 
-      <footer class="footer lt-panel lt-frost">
-        <Icon
-          name={dirty ? "settings" : "check"}
-          size={16}
-        />
-        <span class="footer-label">
-          {dirty ? "有未应用的修改" : "设置已同步"}
-        </span>
-        <div class="spacer"></div>
-        <Button
-          variant="quiet"
-          disabled={!dirty || busy}
-          onclick={() => void call("app.discardSettings")}>还原修改</Button
-        >
-        <Button
-          variant="primary"
-          disabled={!dirty || busy}
-          onclick={() => void call("app.applySettings")}>应用设置</Button
-        >
-      </footer>
+      {#if showFooter}
+        <footer class="footer lt-panel lt-frost">
+          <Icon name="settings" size={16} />
+          <span class="footer-label">有未应用的修改</span>
+          <div class="spacer"></div>
+          <Button
+            variant="quiet"
+            disabled={busy}
+            onclick={() => void call("app.discardSettings")}>还原修改</Button
+          >
+          <Button
+            variant="primary"
+            disabled={busy}
+            onclick={() => void call("app.applySettings")}>应用设置</Button
+          >
+        </footer>
+      {/if}
     </div>
   </div>
 
@@ -306,11 +386,11 @@
   title="还有未应用的修改"
   onclose={() => (quitOpen = false)}
 >
-  退出将丢弃设置草稿。已应用的配置会保留。
+  退出将丢弃设置草稿，已应用的配置会保留。
   {#snippet actions()}
     <Button variant="raised" onclick={() => (quitOpen = false)}>返回设置</Button>
     <Button
-      variant="primary"
+      variant="danger"
       onclick={() => {
         quitOpen = false;
         void call("app.confirmQuit");
@@ -338,6 +418,7 @@
     align-items: center;
     height: 48px;
     flex: none;
+    user-select: none;
   }
   .brand {
     display: flex;
@@ -382,6 +463,14 @@
     padding: 10px;
     gap: 4px;
     border-radius: var(--lt-radius-card);
+    user-select: none;
+  }
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 0;
   }
   .nav {
     position: relative;
@@ -392,12 +481,29 @@
     height: 38px;
     padding: 0 12px;
     border: none;
-    background: transparent;
     font: inherit;
     font-size: 13px;
     color: var(--md-sys-color-on-surface);
-    cursor: pointer;
+    cursor: default;
     text-align: left;
+    flex: none;
+  }
+  .nav[aria-current="page"] {
+    color: var(--md-sys-color-on-secondary-container);
+  }
+  .nav-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nav-dirty {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--lt-radius-full);
+    background: var(--md-sys-color-primary);
+    flex: none;
   }
   .nav :global(.icon) {
     color: var(--md-sys-color-on-surface-variant);
@@ -410,18 +516,108 @@
   }
   .separator {
     height: 1px;
-    margin: 0 10px;
+    margin: 4px 6px;
     background: var(--md-sys-color-outline-variant);
+    flex: none;
   }
-  .status {
+
+  /* Compact sidebar mini transport dock */
+  .transport-dock {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 6px 4px 2px;
+    flex: none;
+  }
+  .dock-status {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 10px;
+    padding: 0 4px;
+  }
+  .dock-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
   }
   .status-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--md-sys-color-on-surface);
+    line-height: 1.25;
+  }
+  .mode-sub {
     font-size: 11px;
     color: var(--md-sys-color-on-surface-variant);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dock-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dock-btn {
+    flex: 1;
+    height: 30px;
+    padding: 0 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: var(--lt-radius-control);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: default;
+    transition:
+      background-color var(--lt-fast) var(--lt-ease),
+      border-color var(--lt-fast) var(--lt-ease),
+      color var(--lt-fast) var(--lt-ease);
+  }
+  .dock-btn:hover:not(:disabled) {
+    background: var(--md-sys-color-surface-container-highest);
+    border-color: var(--md-sys-color-outline);
+  }
+  .dock-btn.running {
+    background: color-mix(in oklab, var(--lt-success) 16%, transparent);
+    border-color: color-mix(in oklab, var(--lt-success) 45%, transparent);
+    color: var(--lt-success);
+  }
+  .dock-btn:disabled {
+    opacity: 0.48;
+  }
+  .dock-icon-btn {
+    width: 30px;
+    height: 30px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lt-radius-control);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface-variant);
+    cursor: default;
+    transition:
+      background-color var(--lt-fast) var(--lt-ease),
+      border-color var(--lt-fast) var(--lt-ease),
+      color var(--lt-fast) var(--lt-ease);
+  }
+  .dock-icon-btn:hover {
+    background: var(--md-sys-color-surface-container-highest);
+    border-color: var(--md-sys-color-outline);
+    color: var(--md-sys-color-on-surface);
+  }
+  .dock-icon-btn.active {
+    background: var(--md-sys-color-secondary-container);
+    border-color: transparent;
+    color: var(--md-sys-color-on-secondary-container);
   }
 
   .content {
@@ -429,16 +625,28 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    margin: 1px 28px 12px 28px;
+    min-height: 0;
+    margin: 1px 28px 0 28px;
     gap: 12px;
+  }
+  .content.fullbleed {
+    margin: 1px 16px 0 16px;
   }
   .exited-row {
     display: flex;
     gap: 10px;
     align-items: center;
+    flex: none;
   }
   .exited-row :global(.notice) {
     flex: 1;
+  }
+  .workbench {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
   .scroll {
     flex: 1;
@@ -458,10 +666,23 @@
     .scroll {
       mask-image: none;
     }
+    .nav-dirty {
+      background: Highlight;
+    }
+    .dock-btn,
+    .dock-icon-btn {
+      border-color: ButtonBorder;
+    }
+    .dock-btn.running {
+      border-color: Highlight;
+    }
   }
   .page {
-    padding: 0 4px 8px 0;
+    padding: 0 4px 16px 0;
     animation: page-in var(--lt-duration) var(--lt-ease);
+  }
+  .scroll.has-footer .page {
+    padding-bottom: 88px;
   }
   @keyframes page-in {
     from {
@@ -480,6 +701,7 @@
     height: 52px;
     padding: 8px 12px;
     border-radius: var(--lt-radius-card);
+    user-select: none;
   }
   .footer :global(.icon) {
     color: var(--md-sys-color-on-surface-variant);
@@ -488,6 +710,32 @@
   .footer-label {
     font-size: 12px;
     color: var(--md-sys-color-on-surface-variant);
+  }
+
+  @media (max-width: 820px) {
+    .brand {
+      width: 184px;
+      padding-left: 14px;
+    }
+    .page-title {
+      margin-left: 8px;
+    }
+    .sidebar {
+      width: 168px;
+      margin-left: 8px;
+      padding: 8px;
+    }
+    .nav {
+      height: 34px;
+      padding: 0 10px;
+      gap: 10px;
+    }
+    .content {
+      margin: 1px 14px 0 14px;
+    }
+    .content.fullbleed {
+      margin: 1px 10px 0 10px;
+    }
   }
 
   .edge {

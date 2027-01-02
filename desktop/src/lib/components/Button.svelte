@@ -5,7 +5,7 @@
   import Icon from "./Icon.svelte";
 
   interface Props {
-    variant?: "primary" | "raised" | "quiet";
+    variant?: "primary" | "raised" | "quiet" | "danger";
     icon?: string;
     disabled?: boolean;
     label?: string;
@@ -30,6 +30,7 @@
   class:lt-primary={variant === "primary"}
   class:lt-raised={variant === "raised"}
   class:lt-quiet={variant === "quiet"}
+  class:lt-danger={variant === "danger"}
   aria-label={label || undefined}
   {disabled}
   {onclick}
@@ -52,13 +53,17 @@
     font: inherit;
     font-weight: 500;
     color: var(--md-sys-color-on-surface);
-    cursor: pointer;
+    cursor: default;
+    user-select: none;
     white-space: nowrap;
   }
   /* Variant colors live here — scoped selectors need the extra class weight
      to beat the unscoped variant rules in skeuo.css. */
   .lt-btn.lt-primary {
     color: var(--md-sys-color-on-primary);
+  }
+  .lt-btn.lt-danger {
+    color: var(--md-sys-color-on-error);
   }
   .lt-quiet {
     color: var(--md-sys-color-on-surface-variant);
@@ -76,7 +81,8 @@
     );
   }
   .lt-btn.lt-raised:disabled,
-  .lt-btn.lt-primary:disabled {
+  .lt-btn.lt-primary:disabled,
+  .lt-btn.lt-danger:disabled {
     background: color-mix(
       in oklab,
       var(--md-sys-color-on-surface) 12%,
