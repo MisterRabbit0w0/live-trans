@@ -4,6 +4,24 @@
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。条目由
 release-please 根据 Conventional Commits 自动汇总，勿手工编辑已发布段落。
 
+## [0.3.2](https://github.com/MisterRabbit0w0/live-trans/compare/v0.3.1...v0.3.2) (2027-01-02)
+
+
+### Features
+
+* **desktop:** add local MT, 2026 STT catalog, and records workbench UI ([1be6a5b](https://github.com/MisterRabbit0w0/live-trans/commit/1be6a5b2215cbfbf7fa6fd921bf6bdaeede9d445))
+* **gpui:** add native Rust GPUI desktop shell and subtitle overlay ([0ffd444](https://github.com/MisterRabbit0w0/live-trans/commit/0ffd444e6be66217fd1730b71d9f4964651e004b))
+* **gpui:** overhaul desktop UI with vector icons, native titlebar, sliders, and flat studio layout ([2c1c108](https://github.com/MisterRabbit0w0/live-trans/commit/2c1c108c2d910af7bef60d7cb59c4d492218f1ce))
+* **mt:** extract standalone livetrans-mt package with local CT2 and SOV gating ([a1ec06d](https://github.com/MisterRabbit0w0/live-trans/commit/a1ec06db310f913898baaf1586a94b45c1cdeb45))
+* **stt:** extract standalone livetrans-stt package with 2026 engines ([e348de7](https://github.com/MisterRabbit0w0/live-trans/commit/e348de7ddc7a97e9b14a5e01724041678c648316))
+* **train:** add spoken MT distillation pipeline and benchmark harness ([bfa38a6](https://github.com/MisterRabbit0w0/live-trans/commit/bfa38a68de0844026bcf432f1fa7ce9e3cd410f8))
+
+
+### Bug Fixes
+
+* **gpui:** fix Windows and macOS window handle and tray menu API calls ([0f63af2](https://github.com/MisterRabbit0w0/live-trans/commit/0f63af272c0a641804ada0b1d932796703d3d09f))
+* **gpui:** polish desktop layout, contrast, scrolling, and Linux windowing ([86f212c](https://github.com/MisterRabbit0w0/live-trans/commit/86f212c3b8d1f21dd7ea729dbca37e9dc9b73962))
+
 ## [0.3.1](https://github.com/MisterRabbit0w0/live-trans/compare/v0.3.0...v0.3.1) (2026-12-08)
 
 
