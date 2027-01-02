@@ -23,9 +23,12 @@ import tomllib
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _PYPROJECT = REPO_ROOT / "pyproject.toml"
+_STT_PYPROJECT = REPO_ROOT / "packages" / "livetrans-stt" / "pyproject.toml"
+_MT_PYPROJECT = REPO_ROOT / "packages" / "livetrans-mt" / "pyproject.toml"
 _PACKAGE_JSON = REPO_ROOT / "desktop" / "package.json"
 _TAURI_CONF = REPO_ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
 _CARGO_TOML = REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml"
+_GPUI_CARGO_TOML = REPO_ROOT / "desktop-gpui" / "Cargo.toml"
 _PACKAGE_LOCK = REPO_ROOT / "desktop" / "package-lock.json"
 _CARGO_LOCK = REPO_ROOT / "desktop" / "src-tauri" / "Cargo.lock"
 
@@ -61,13 +64,13 @@ def _write_json_version(path: Path, version: str) -> bool:
     return True
 
 
-def _read_cargo_version() -> str:
-    with _CARGO_TOML.open("rb") as fh:
+def _read_cargo_version(path: Path = _CARGO_TOML) -> str:
+    with path.open("rb") as fh:
         return tomllib.load(fh)["package"]["version"]
 
 
-def _write_cargo_version(version: str) -> bool:
-    text = _CARGO_TOML.read_text(encoding="utf-8")
+def _write_cargo_version(version: str, path: Path = _CARGO_TOML) -> bool:
+    text = path.read_text(encoding="utf-8")
     lines = text.splitlines(keepends=True)
     in_package = False
     for index, line in enumerate(lines):
@@ -78,13 +81,14 @@ def _write_cargo_version(version: str) -> bool:
         if in_package and stripped.startswith("version"):
             match = re.match(r'^(\s*version\s*=\s*")[^"]*("[^\n]*)$', line.rstrip("\n"))
             if match is None:
-                raise RuntimeError(f"{_CARGO_TOML}: 无法解析 [package] version 行")
+                raise RuntimeError(f"{path}: 无法解析 [package] version 行")
             new_line = f"{match.group(1)}{version}{match.group(2)}\n"
             if new_line == line:
                 return False
             lines[index] = new_line
-            _CARGO_TOML.write_text("".join(lines), encoding="utf-8")
+            path.write_text("".join(lines), encoding="utf-8")
             return True
+    return False
 
 
 def _read_package_lock_version() -> str:
@@ -132,8 +136,35 @@ def _write_cargo_lock_version(version: str) -> bool:
     return True
 
 
+def _read_pyproject_version(path: Path) -> str:
+    with path.open("rb") as fh:
+        return tomllib.load(fh)["project"]["version"]
+
+
+def _write_pyproject_version(path: Path, version: str) -> bool:
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    in_project = False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_project = stripped == "[project]"
+            continue
+        if in_project and stripped.startswith("version"):
+            match = re.match(r'^(\s*version\s*=\s*")[^"]*("[^\n]*)$', line.rstrip("\n"))
+            if match is None:
+                raise RuntimeError(f"{path}: 无法解析 [project] version 行")
+            new_line = f"{match.group(1)}{version}{match.group(2)}\n"
+            if new_line == line:
+                return False
+            lines[index] = new_line
+            path.write_text("".join(lines), encoding="utf-8")
+            return True
+    raise RuntimeError(f"{path}: 未找到 [project] version 行")
+
+
 def _versions() -> dict[str, str]:
-    return {
+    versions = {
         str(_PYPROJECT.relative_to(REPO_ROOT)): _source_version(),
         str(_PACKAGE_JSON.relative_to(REPO_ROOT)): _read_json_version(_PACKAGE_JSON),
         str(_TAURI_CONF.relative_to(REPO_ROOT)): _read_json_version(_TAURI_CONF),
@@ -141,6 +172,16 @@ def _versions() -> dict[str, str]:
         str(_PACKAGE_LOCK.relative_to(REPO_ROOT)): _read_package_lock_version(),
         str(_CARGO_LOCK.relative_to(REPO_ROOT)): _read_cargo_lock_version(),
     }
+    for sub_pyproject in (_STT_PYPROJECT, _MT_PYPROJECT):
+        if sub_pyproject.is_file():
+            versions[str(sub_pyproject.relative_to(REPO_ROOT))] = _read_pyproject_version(
+                sub_pyproject
+            )
+    if _GPUI_CARGO_TOML.is_file():
+        versions[str(_GPUI_CARGO_TOML.relative_to(REPO_ROOT))] = _read_cargo_version(
+            _GPUI_CARGO_TOML
+        )
+    return versions
 
 
 def _check() -> int:
@@ -167,11 +208,14 @@ def _bump(version: str) -> int:
         return 1
     changed = []
     for path, writer in (
+        (_STT_PYPROJECT, lambda: _write_pyproject_version(_STT_PYPROJECT, version)),
+        (_MT_PYPROJECT, lambda: _write_pyproject_version(_MT_PYPROJECT, version)),
         (_PACKAGE_JSON, lambda: _write_json_version(_PACKAGE_JSON, version)),
         (_TAURI_CONF, lambda: _write_json_version(_TAURI_CONF, version)),
         (_PACKAGE_LOCK, lambda: _write_package_lock_version(version)),
         (_CARGO_LOCK, lambda: _write_cargo_lock_version(version)),
         (_CARGO_TOML, lambda: _write_cargo_version(version)),
+        (_GPUI_CARGO_TOML, lambda: _write_cargo_version(version, _GPUI_CARGO_TOML)),
     ):
         if writer():
             changed.append(str(path.relative_to(REPO_ROOT)))
