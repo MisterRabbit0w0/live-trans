@@ -25,8 +25,15 @@ def main():
                 "licenses/upstream/Silero-VAD-MIT.txt", "licenses/Python-LICENSE.txt",
                 "runtime-src/livetrans/__init__.py"}
     required |= {f"runtime-src/livetrans/worker/{name}"
-                 for name in ("__init__.py", "__main__.py", "protocol.py", "server.py",
-                              "engine.py", "sensevoice.py", "models.py")}
+                 for name in ("__init__.py", "__main__.py", "accel.py", "protocol.py",
+                              "server.py", "engine.py", "sensevoice.py", "streaming_onnx.py",
+                              "zipformer.py", "parakeet.py", "models.py")}
+    required |= {f"runtime-src/livetrans_stt/{name}"
+                 for name in ("__init__.py", "accel.py", "models.py", "types.py",
+                              "engines/__init__.py", "engines/sensevoice.py",
+                              "engines/streaming_onnx.py", "engines/zipformer.py",
+                              "engines/parakeet.py", "worker/__init__.py",
+                              "worker/__main__.py", "worker/protocol.py", "worker/server.py")}
     entries = {path.relative_to(internal).as_posix() for path in internal.rglob("*")
                if path.is_file()}
     missing = required - entries

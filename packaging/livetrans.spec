@@ -9,22 +9,56 @@ datas = collect_data_files("livetrans")
 datas += [(str(root / "LICENSE"), "."), (str(root / "THIRD_PARTY_NOTICES.md"), ".")]
 datas += [(str(generated / "licenses"), "licenses")]
 datas += [(str(generated / "build-info.json"), ".")]
-# Plain worker sources let an external Python runtime run the model process.
+# Plain worker sources let an external Python runtime run the standalone STT worker.
 datas += [(str(root / "livetrans" / "__init__.py"), "runtime-src/livetrans")]
 datas += [(str(root / "livetrans" / "worker" / name), "runtime-src/livetrans/worker")
-          for name in ("__init__.py", "__main__.py", "protocol.py", "server.py", "engine.py",
-                       "sensevoice.py", "models.py")]
+          for name in ("__init__.py", "__main__.py", "accel.py", "protocol.py", "server.py",
+                       "engine.py", "sensevoice.py", "streaming_onnx.py",
+                       "zipformer.py", "parakeet.py", "models.py")]
+stt_src = root / "packages" / "livetrans-stt" / "src" / "livetrans_stt"
+datas += [
+    (str(path), str(Path("runtime-src/livetrans_stt") / path.relative_to(stt_src).parent))
+    for path in sorted(stt_src.rglob("*.py"))
+]
 for distribution in ("faster-whisper", "ctranslate2", "huggingface-hub", "tokenizers"):
     datas += copy_metadata(distribution)
 
 analysis = Analysis(
     [str(root / "packaging" / "entrypoint.py")],
-    pathex=[str(root)],
+    pathex=[
+        str(root),
+        str(root / "packages" / "livetrans-stt" / "src"),
+        str(root / "packages" / "livetrans-mt" / "src"),
+    ],
     binaries=collect_dynamic_libs("ctranslate2"),
     datas=datas,
-    hiddenimports=["livetrans.worker.server", "livetrans.worker.engine",
-                   "livetrans.worker.sensevoice",
-                   "livetrans.audio.windows.loopback", "livetrans.audio.windows.process_loopback"],
+    hiddenimports=[
+        "livetrans_stt",
+        "livetrans_stt.accel",
+        "livetrans_stt.models",
+        "livetrans_stt.engines",
+        "livetrans_stt.engines.sensevoice",
+        "livetrans_stt.engines.streaming_onnx",
+        "livetrans_stt.engines.zipformer",
+        "livetrans_stt.engines.parakeet",
+        "livetrans_stt.engines.cloud",
+        "livetrans_stt.worker.server",
+        "livetrans_mt",
+        "livetrans_mt.local_ct2",
+        "livetrans_mt.openai_compat",
+        "livetrans_mt.models",
+        "livetrans_mt.draft",
+        "livetrans.worker.accel",
+        "livetrans.worker.server",
+        "livetrans.worker.engine",
+        "livetrans.worker.sensevoice",
+        "livetrans.worker.streaming_onnx",
+        "livetrans.worker.zipformer",
+        "livetrans.worker.parakeet",
+        "livetrans.translate.local_ct2",
+        "livetrans.audio.windows.loopback",
+        "livetrans.audio.windows.process_loopback",
+    ],
     hookspath=[],
     # CPU distribution without legacy UI frameworks.
     excludes=["torch", "tensorflow", "matplotlib", "IPython", "PyQt5", "PyQt6",
