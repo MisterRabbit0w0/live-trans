@@ -19,11 +19,11 @@ fn apply_platform_overlay_flags(window: &Window, click_through: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
-    let Ok(handle) = window.window_handle() else {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
@@ -32,11 +32,11 @@ fn apply_platform_overlay_flags(window: &Window, click_through: bool) {
     let hwnd = HWND(win32.hwnd.get() as *mut std::ffi::c_void);
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        ex |= WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0;
+        ex |= WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
         if click_through {
-            ex |= WS_EX_TRANSPARENT.0;
+            ex |= WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
         } else {
-            ex &= !WS_EX_TRANSPARENT.0;
+            ex &= !(WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0);
         }
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
         let _ = SetWindowPos(
@@ -46,7 +46,7 @@ fn apply_platform_overlay_flags(window: &Window, click_through: bool) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
 }
@@ -57,7 +57,7 @@ fn apply_platform_overlay_flags(window: &Window, click_through: bool) {
     use objc2::runtime::AnyObject;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let Ok(handle) = window.window_handle() else {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
@@ -97,7 +97,7 @@ pub fn apply_main_window_chrome(window: &Window) {
         DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
 
-    if let Ok(handle) = window.window_handle() {
+    if let Ok(handle) = HasWindowHandle::window_handle(window) {
         if let RawWindowHandle::Win32(win32) = handle.as_raw() {
             let hwnd = HWND(win32.hwnd.get() as *mut std::ffi::c_void);
             let pref = DWMWCP_ROUND;
@@ -185,7 +185,7 @@ impl TrayController {
 
         let cb = Arc::new(on_action);
         let cb_menu = Arc::clone(&cb);
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let action = match event.id.0.as_str() {
                 "open" => Some(TrayAction::OpenControlCenter),
                 "pause" => Some(TrayAction::TogglePause),
@@ -198,7 +198,7 @@ impl TrayController {
             if let Some(a) = action {
                 cb_menu(a);
             }
-        }));
+        })));
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if matches!(
                 event,

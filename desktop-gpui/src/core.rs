@@ -485,6 +485,9 @@ mod tests {
         // Spawns the real Python core in preview mode (zero audio/model/network access)
         // and verifies NDJSON-RPC snapshot + setting mutation + graceful shutdown.
         let root = repo_root();
+        #[cfg(windows)]
+        let venv_python = root.join(".venv").join("Scripts").join("python.exe");
+        #[cfg(not(windows))]
         let venv_python = root.join(".venv").join("bin").join("python");
         if !venv_python.is_file() {
             return;
