@@ -1,15 +1,87 @@
-//! Page 2 — ASR (Speech-to-Text): local & cloud backends, language/model routing with
-//! 2026 ZH/EN/JA/KO/EU models, model download/delete panel, and collapsible VAD/hotwords.
-use gpui::{div, prelude::*, px, Context, FontWeight, Window};
+//! Page 2 — ASR (Speech-to-Text): segmented Local/Cloud backend, unified hairline engine
+//! selector table with inline download/progress/delete, and collapsible VAD sliders.
+use gpui::{div, prelude::*, px, rgba, Context, FontWeight, Window};
 use serde_json::json;
 
 use crate::app_view::ControlCenter;
+use crate::components::icons::icon;
+use crate::components::slider::slider_row;
 use crate::components::widgets::{
-    button, card, field_block, number_stepper, option_chips, page_heading, progress_bar,
-    section_title, status_badge, toggle_row, ButtonVariant,
+    button, button_with_icon, field_row, hairline, icon_button, option_chips, page_header,
+    progress_bar, radio_dot, section_heading, segmented_control, setting_row, status_dot,
+    surface_group, toggle_row, ButtonVariant,
 };
 use crate::state::{read_bool, read_f64, read_string};
-use crate::theme::Palette;
+use crate::theme::{mono_font_family, Palette};
+
+struct AsrCatalogItem {
+    id: &'static str,
+    label: &'static str,
+    meta: &'static str,
+}
+
+const ASR_CATALOG: &[AsrCatalogItem] = &[
+    AsrCatalogItem {
+        id: "x-asr-zh-en",
+        label: "X-ASR Zipformer2",
+        meta: "中/英混说 · ONNX CPU",
+    },
+    AsrCatalogItem {
+        id: "x-asr-zh-en-streaming",
+        label: "X-ASR 480ms 流式",
+        meta: "中/英低延迟 · ONNX CPU",
+    },
+    AsrCatalogItem {
+        id: "parakeet-ja-dialogue",
+        label: "Parakeet 日语对话 TDT",
+        meta: "日语首选 · ONNX CPU/Mac",
+    },
+    AsrCatalogItem {
+        id: "kotoba-whisper-v2",
+        label: "Kotoba-Whisper v2",
+        meta: "日语高精 · CUDA GPU",
+    },
+    AsrCatalogItem {
+        id: "whisper-turbo-ko",
+        label: "Whisper Turbo 韩语",
+        meta: "韩语高精 · CUDA GPU",
+    },
+    AsrCatalogItem {
+        id: "sensevoice-small",
+        label: "SenseVoice Small",
+        meta: "中/英/日/韩/粤 · ONNX",
+    },
+    AsrCatalogItem {
+        id: "parakeet-tdt-0.6b-v3",
+        label: "Parakeet TDT v3",
+        meta: "英语/24 门欧语 · ONNX",
+    },
+    AsrCatalogItem {
+        id: "large-v3-turbo",
+        label: "Whisper Large v3 Turbo",
+        meta: "全语种 · CUDA GPU",
+    },
+    AsrCatalogItem {
+        id: "large-v3",
+        label: "Whisper Large v3",
+        meta: "全语种最高精度 · GPU",
+    },
+    AsrCatalogItem {
+        id: "medium",
+        label: "Whisper Medium",
+        meta: "全语种均衡 · GPU/CPU",
+    },
+    AsrCatalogItem {
+        id: "small",
+        label: "Whisper Small",
+        meta: "全语种轻量 · 2 GB+",
+    },
+    AsrCatalogItem {
+        id: "base",
+        label: "Whisper Base",
+        meta: "极速占位 · CPU",
+    },
+];
 
 const VAD_PRESETS: &[(&str, &str, f64, f64, f64)] = &[
     ("live", "直播快语速", 300.0, 4.5, 0.35),
@@ -91,10 +163,6 @@ pub fn render(
     view.asr_cloud_model_input
         .update(cx, |i, cx| i.sync_external(&cloud_model, window, cx));
 
-    let backend_opts = vec![
-        ("本地识别".to_string(), "local".to_string()),
-        ("云端识别 · OpenAI 兼容".to_string(), "cloud".to_string()),
-    ];
     let lang_opts = vec![
         ("自动检测".into(), "auto".into()),
         ("英语".into(), "en".into()),
@@ -107,21 +175,6 @@ pub fn render(
         ("法语".into(), "fr".into()),
         ("德语".into(), "de".into()),
     ];
-    let model_opts = vec![
-        ("自动选择".into(), "auto".into()),
-        ("X-ASR Zipformer2 · 中英混说".into(), "x-asr-zh-en".into()),
-        ("X-ASR 480ms 流式".into(), "x-asr-zh-en-streaming".into()),
-        ("Parakeet TDT v3 · 英语/欧语".into(), "parakeet-tdt-0.6b-v3".into()),
-        ("Parakeet 日语对话 TDT".into(), "parakeet-ja-dialogue".into()),
-        ("Kotoba-Whisper v2 · 日语 GPU".into(), "kotoba-whisper-v2".into()),
-        ("Whisper Turbo 韩语 · GPU".into(), "whisper-turbo-ko".into()),
-        ("SenseVoice Small · 多语/韩语".into(), "sensevoice-small".into()),
-        ("large-v3-turbo".into(), "large-v3-turbo".into()),
-        ("large-v3".into(), "large-v3".into()),
-        ("medium".into(), "medium".into()),
-        ("small".into(), "small".into()),
-        ("base".into(), "base".into()),
-    ];
 
     let low = selected_model.to_lowercase();
     let mismatch_warn: Option<&'static str> = if !local {
@@ -129,96 +182,442 @@ pub fn render(
     } else if (low == "sensevoice-small" || low.contains("sensevoice"))
         && !matches!(language.as_str(), "auto" | "zh" | "en" | "ja" | "ko" | "yue")
     {
-        Some("SenseVoice Small 仅支持中/英/日/韩/粤语；当前语种建议改用自动选择、Parakeet TDT v3 或 Whisper。")
+        Some("SenseVoice Small 仅覆盖中/英/日/韩/粤语，建议切换自动选择或 Whisper。")
     } else if low.contains("x-asr") && !matches!(language.as_str(), "auto" | "zh" | "en") {
-        Some("X-ASR Zipformer2 专为中文、英语及中英混说优化；当前语种建议改用 SenseVoice、Parakeet 或 Whisper。")
+        Some("X-ASR 专为中/英混说优化，当前语种建议改用 SenseVoice、Parakeet 或 Whisper。")
     } else if low.contains("parakeet")
         && !low.contains("ja")
         && !matches!(language.as_str(), "auto" | "en" | "ru" | "es" | "fr" | "de")
     {
-        Some("Parakeet TDT v3 仅支持英语及 24 门欧洲语言；中文建议 X-ASR，日语建议 Parakeet 日语对话，韩/粤语建议 SenseVoice。")
+        Some("Parakeet TDT v3 仅覆盖英语与欧洲语言，中/日/韩建议选用对应专用模型。")
     } else if (low.contains("parakeet-ja") || low.contains("kotoba"))
         && !matches!(language.as_str(), "auto" | "ja")
     {
-        Some("当前所选模型为日语专用；识别其他语种请切回自动选择、SenseVoice 或 Whisper。")
+        Some("当前模型为日语专用，识别其他语种请切回自动选择或通用模型。")
     } else if (low.contains("turbo-ko") || low.contains("korean"))
         && !matches!(language.as_str(), "auto" | "ko")
     {
-        Some("当前所选模型为韩语专用；识别其他语种请切回自动选择、SenseVoice 或 Whisper。")
+        Some("当前模型为韩语专用，识别其他语种请切回自动选择或通用模型。")
     } else {
         None
     };
 
     let s_backend = view.store.clone();
     let s_lang = view.store.clone();
-    let s_model = view.store.clone();
     let rt_for_lang = runtime.clone();
     let dev_for_lang = device.clone();
 
-    let mut primary_card = card(palette)
-        .child(field_block(
-            "识别方式",
-            None,
-            errors.get("asr.backend").map(String::as_str),
+    let header = page_header("语音识别", palette).child(segmented_control(
+        "asr-backend",
+        &[("本地识别", "local"), ("云端接口", "cloud")],
+        &backend,
+        palette,
+        move |val, _w, cx| {
+            s_backend.update(cx, |s, cx| s.set_setting("asr.backend", json!(val), cx));
+        },
+    ));
+
+    let lang_group = surface_group(palette).child(field_row(
+        "源语言",
+        None,
+        None,
+        palette,
+        option_chips(
+            "asr-lang",
+            &lang_opts,
+            &language,
             palette,
-            option_chips(
-                "asr-backend",
-                &backend_opts,
-                &backend,
-                palette,
-                move |val, _w, cx| {
-                    s_backend.update(cx, |s, cx| s.set_setting("asr.backend", json!(val), cx));
-                },
-            ),
-        ))
-        .child(field_block(
-            "源语言",
-            None,
-            None,
-            palette,
-            option_chips(
-                "asr-lang",
-                &lang_opts,
-                &language,
-                palette,
-                move |val, _w, cx| {
-                    let rt = rt_for_lang.clone();
-                    let dv = dev_for_lang.clone();
-                    s_lang.update(cx, |s, cx| {
-                        s.set_setting("asr.language", json!(val.clone()), cx);
-                        s.call(
-                            "models.refresh",
-                            Some(json!({ "runtime": rt, "language": val, "device": dv })),
-                        );
-                    });
-                },
-            ),
-        ));
+            move |val, _w, cx| {
+                let rt = rt_for_lang.clone();
+                let dv = dev_for_lang.clone();
+                s_lang.update(cx, |s, cx| {
+                    s.set_setting("asr.language", json!(val.clone()), cx);
+                    s.call(
+                        "models.refresh",
+                        Some(json!({ "runtime": rt, "language": val, "device": dv })),
+                    );
+                });
+            },
+        ),
+    ));
+
+    let mut root_col = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(header)
+        .child(lang_group);
 
     if local {
-        primary_card = primary_card.child(field_block(
-            "本地模型",
-            Some("无独显时中文/英语优先 X-ASR，日语优先 Parakeet 日语对话，韩语/多语优先 SenseVoice；有独显按语种选用 Kotoba / Turbo 韩语 / Whisper。"),
-            errors.get("asr.model").map(String::as_str),
-            palette,
-            option_chips(
-                "asr-model",
-                &model_opts,
-                &selected_model,
-                palette,
-                move |val, _w, cx| {
-                    s_model.update(cx, |s, cx| s.set_setting("asr.model", json!(val), cx));
-                },
-            ),
-        ));
-        if let Some(warn) = mismatch_warn {
-            primary_card = primary_card.child(
+        let rt_ref = runtime.clone();
+        let lg_ref = language.clone();
+        let dv_ref = device.clone();
+
+        let engines_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .pt_2()
+            .child(
                 div()
-                    .text_xs()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.text_muted)
+                            .child("本地识别模型"),
+                    )
+                    .when(!models.directory.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .font_family(mono_font_family())
+                                .text_size(px(11.0))
+                                .text_color(palette.text_subtle)
+                                .child(models.directory.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icon_button(
+                        "asr-m-open",
+                        "folder",
+                        ButtonVariant::Quiet,
+                        models.directory.is_empty(),
+                        palette,
+                        cx.listener(|this, _ev, _w, cx| {
+                            this.store.read(cx).call("models.openDirectory", None);
+                        }),
+                    ))
+                    .child(icon_button(
+                        "asr-m-refresh",
+                        "refresh",
+                        ButtonVariant::Quiet,
+                        models.busy,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.store.read(cx).call(
+                                "models.refresh",
+                                Some(json!({
+                                    "runtime": rt_ref,
+                                    "language": lg_ref,
+                                    "device": dv_ref,
+                                })),
+                            );
+                        }),
+                    )),
+            );
+
+        root_col = root_col.child(engines_header);
+
+        if let Some(warn) = mismatch_warn {
+            root_col = root_col.child(
+                div()
+                    .text_size(px(12.0))
                     .text_color(palette.warning)
                     .child(warn),
             );
         }
+        if !models.error.is_empty() {
+            root_col = root_col.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(palette.danger)
+                    .child(models.error.clone()),
+            );
+        }
+
+        // Unified selectable hairline model table (replaces both chip wall + separate installed box)
+        let mut engine_table = surface_group(palette);
+
+        // Row 0: Auto selection
+        let auto_selected = selected_model == "auto";
+        let rec_name = models.recommended.clone();
+        let rec_installed = !rec_name.is_empty() && models.installed_names.contains(&rec_name);
+        let auto_sub = if !models.auto_model.is_empty() {
+            format!("当前就绪：{}", models.auto_model)
+        } else if !rec_name.is_empty() {
+            format!("将选用：{rec_name}（未下载）")
+        } else {
+            "按源语言与硬件自动匹配".to_string()
+        };
+        let s_auto = view.store.clone();
+        let rt_rec = runtime.clone();
+        let lg_rec = language.clone();
+        let dv_rec = device.clone();
+        let rec_dl_name = rec_name.clone();
+
+        engine_table = engine_table.child(
+            div()
+                .id("asr-row-auto")
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .min_h(px(48.0))
+                .px_4()
+                .py_2()
+                .bg(if auto_selected {
+                    palette.accent_soft
+                } else {
+                    rgba(0x00000000)
+                })
+                .hover(move |s| {
+                    if auto_selected {
+                        s
+                    } else {
+                        s.bg(palette.surface_alt)
+                    }
+                })
+                .on_click(move |_ev, _w, cx| {
+                    s_auto.update(cx, |s, cx| s.set_setting("asr.model", json!("auto"), cx));
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .min_w(px(0.0))
+                        .child(radio_dot(auto_selected, palette))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text)
+                                        .child("自动选择"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.text_muted)
+                                        .child(auto_sub),
+                                ),
+                        ),
+                )
+                .child(if !models.auto_model.is_empty() {
+                    status_dot("就绪", "success", palette).into_any_element()
+                } else if !rec_name.is_empty() && !rec_installed && models.state != "downloading" {
+                    button_with_icon(
+                        "asr-dl-rec",
+                        "download",
+                        format!("下载 {rec_name}"),
+                        ButtonVariant::Primary,
+                        models.busy || !models.writable,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.store.read(cx).call(
+                                "models.download",
+                                Some(json!({
+                                    "runtime": rt_rec,
+                                    "name": rec_dl_name,
+                                    "language": lg_rec,
+                                    "device": dv_rec,
+                                })),
+                            );
+                        }),
+                    )
+                } else {
+                    div().into_any_element()
+                }),
+        );
+
+        for (idx, item) in ASR_CATALOG.iter().enumerate() {
+            engine_table = engine_table.child(hairline(palette));
+            let is_sel = selected_model == item.id;
+            let installed_item = models.installed.iter().find(|m| m.name == item.id);
+            let is_installed = installed_item.is_some();
+            let size_text = installed_item.map(|m| m.size.clone()).unwrap_or_default();
+            let is_downloading_this = models.state == "downloading" && models.target == item.id;
+
+            let s_pick = view.store.clone();
+            let id_pick = item.id.to_string();
+            let id_dl = item.id.to_string();
+            let id_del = item.id.to_string();
+            let rt_dl = runtime.clone();
+            let lg_dl = language.clone();
+            let dv_dl = device.clone();
+            let rt_del = runtime.clone();
+            let lg_del = language.clone();
+            let dv_del = device.clone();
+
+            let right_control = if is_downloading_this {
+                button(
+                    ("asr-cancel", idx),
+                    "取消",
+                    ButtonVariant::Secondary,
+                    false,
+                    palette,
+                    cx.listener(|this, _ev, _w, cx| {
+                        this.store.read(cx).call("models.cancel", None);
+                    }),
+                )
+            } else if is_installed {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .font_family(mono_font_family())
+                            .text_size(px(11.5))
+                            .text_color(palette.text_subtle)
+                            .child(size_text),
+                    )
+                    .child(status_dot("已安装", "success", palette))
+                    .child(icon_button(
+                        ("asr-del", idx),
+                        "trash",
+                        ButtonVariant::Quiet,
+                        models.busy,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.store.read(cx).call(
+                                "models.remove",
+                                Some(json!({
+                                    "runtime": rt_del,
+                                    "name": id_del,
+                                    "language": lg_del,
+                                    "device": dv_del,
+                                })),
+                            );
+                        }),
+                    ))
+                    .into_any_element()
+            } else {
+                button_with_icon(
+                    ("asr-dl", idx),
+                    "download",
+                    "下载",
+                    if is_sel {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    models.busy || !models.writable,
+                    palette,
+                    cx.listener(move |this, _ev, _w, cx| {
+                        this.store.read(cx).call(
+                            "models.download",
+                            Some(json!({
+                                "runtime": rt_dl,
+                                "name": id_dl,
+                                "language": lg_dl,
+                                "device": dv_dl,
+                            })),
+                        );
+                    }),
+                )
+            };
+
+            let mut row = div()
+                .id(("asr-row", idx))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(if is_sel {
+                    palette.accent_soft
+                } else {
+                    rgba(0x00000000)
+                })
+                .hover(move |s| {
+                    if is_sel {
+                        s
+                    } else {
+                        s.bg(palette.surface_alt)
+                    }
+                })
+                .on_click(move |_ev, _w, cx| {
+                    s_pick.update(cx, |s, cx| s.set_setting("asr.model", json!(id_pick.clone()), cx));
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .min_h(px(34.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .min_w(px(0.0))
+                                .child(radio_dot(is_sel, palette))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(if is_sel {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(palette.text)
+                                                .child(item.label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(palette.text_subtle)
+                                                .child(item.meta),
+                                        ),
+                                ),
+                        )
+                        .child(right_control),
+                );
+
+            if is_downloading_this {
+                row = row.child(
+                    div()
+                        .pl_6()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_family(mono_font_family())
+                                .text_size(px(11.0))
+                                .text_color(palette.text_muted)
+                                .child(format!("正在下载 {}", models.progress_text)),
+                        )
+                        .child(progress_bar(models.progress, palette)),
+                );
+            }
+            engine_table = engine_table.child(row);
+        }
+
+        if let Some(err) = errors.get("asr.model") {
+            engine_table = engine_table
+                .child(hairline(palette))
+                .child(div().px_4().py_2().text_size(px(12.0)).text_color(palette.danger).child(err.clone()));
+        }
+
+        root_col = root_col.child(engine_table);
     } else {
         let url_el = view
             .asr_cloud_url_input
@@ -229,296 +628,62 @@ pub fn render(
         let mod_el = view
             .asr_cloud_model_input
             .update(cx, |i, cx| i.render_styled(palette, window, cx).into_any_element());
-        primary_card = primary_card
-            .child(field_block(
+
+        let cloud_group = surface_group(palette)
+            .child(field_row(
                 "服务地址",
-                Some("OpenAI 兼容语音转写接口（/audio/transcriptions）。"),
+                Some("/audio/transcriptions"),
                 errors.get("asr.cloud_base_url").map(String::as_str),
                 palette,
                 url_el,
             ))
-            .child(field_block("API 密钥", None, None, palette, key_el))
-            .child(field_block(
+            .child(hairline(palette))
+            .child(field_row("API 密钥", None, None, palette, key_el))
+            .child(hairline(palette))
+            .child(field_row(
                 "云端模型",
                 None,
                 errors.get("asr.cloud_model").map(String::as_str),
                 palette,
                 mod_el,
             ));
+        root_col = root_col
+            .child(section_heading("云端转写接口", palette))
+            .child(cloud_group);
     }
 
-    // Local ASR Model management panel
-    let mut root_col = div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(page_heading("语音识别", None, palette))
-        .child(primary_card);
-
-    if local {
-        let wanted = if selected_model == "auto" {
-            models.recommended.clone()
-        } else {
-            selected_model.clone()
-        };
-        let wanted_installed = !wanted.is_empty() && models.installed_names.contains(&wanted);
-        let ready = if selected_model == "auto" {
-            !models.auto_model.is_empty()
-        } else {
-            wanted_installed
-        };
-
-        let status_text = if !models.error.is_empty() {
-            models.error.clone()
-        } else if !models.writable {
-            "该目录不可写，请改用可写的运行环境。".to_string()
-        } else if ready {
-            if selected_model == "auto" {
-                format!("自动模式将使用 {}。", models.auto_model)
-            } else {
-                "所选模型已就绪。".to_string()
-            }
-        } else if !wanted.is_empty() {
-            format!("所选模型 {wanted} 尚未下载，开始识别前需要先下载。")
-        } else {
-            "正在读取运行环境…".to_string()
-        };
-
-        let rt_ref = runtime.clone();
-        let lg_ref = language.clone();
-        let dv_ref = device.clone();
-        let mut model_card = card(palette).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(section_title("本地语音模型管理", palette))
-                        .child(div().text_xs().text_color(palette.text_muted).child(
-                            if models.directory.is_empty() {
-                                "正在读取模型目录…".to_string()
-                            } else {
-                                format!("保存在 {}", models.directory)
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_1p5()
-                        .child(button(
-                            "asr-m-open",
-                            "打开文件夹",
-                            ButtonVariant::Quiet,
-                            models.directory.is_empty(),
-                            palette,
-                            cx.listener(|this, _ev, _w, cx| {
-                                this.store.read(cx).call("models.openDirectory", None);
-                            }),
-                        ))
-                        .child(button(
-                            "asr-m-refresh",
-                            "刷新",
-                            ButtonVariant::Quiet,
-                            models.busy,
-                            palette,
-                            cx.listener(move |this, _ev, _w, cx| {
-                                this.store.read(cx).call(
-                                    "models.refresh",
-                                    Some(json!({
-                                        "runtime": rt_ref,
-                                        "language": lg_ref,
-                                        "device": dv_ref,
-                                    })),
-                                );
-                            }),
-                        )),
-                ),
-        );
-
-        if models.installed.is_empty() && !models.directory.is_empty() {
-            model_card = model_card.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child("此运行环境中还没有已下载的语音模型。"),
-            );
-        } else {
-            for (idx, item) in models.installed.iter().enumerate() {
-                let name = item.name.clone();
-                let rt_del = runtime.clone();
-                let lg_del = language.clone();
-                let dv_del = device.clone();
-                model_card = model_card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded(px(8.0))
-                        .bg(palette.surface_alt)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(status_badge("已安装", "success", palette))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(palette.text)
-                                        .child(item.name.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(palette.text_muted)
-                                        .child(item.size.clone()),
-                                )
-                                .child(button(
-                                    ("asr-m-del", idx),
-                                    "删除",
-                                    ButtonVariant::Quiet,
-                                    models.busy,
-                                    palette,
-                                    cx.listener(move |this, _ev, _w, cx| {
-                                        this.store.read(cx).call(
-                                            "models.remove",
-                                            Some(json!({
-                                                "runtime": rt_del,
-                                                "name": name,
-                                                "language": lg_del,
-                                                "device": dv_del,
-                                            })),
-                                        );
-                                    }),
-                                )),
-                        ),
-                );
-            }
-        }
-
-        if models.state == "downloading" {
-            model_card = model_card
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text)
-                        .child(format!("正在下载 {}  {}", models.target, models.progress_text)),
-                )
-                .child(progress_bar(models.progress, palette));
-        }
-
-        let rt_dl = runtime.clone();
-        let lg_dl = language.clone();
-        let dv_dl = device.clone();
-        let wanted_dl = wanted.clone();
-        let action_btn = if models.state == "downloading" {
-            button(
-                "asr-m-cancel",
-                "取消下载",
-                ButtonVariant::Secondary,
-                false,
-                palette,
-                cx.listener(|this, _ev, _w, cx| {
-                    this.store.read(cx).call("models.cancel", None);
-                }),
-            )
-        } else {
-            button(
-                "asr-m-dl",
-                if wanted.is_empty() {
-                    "下载模型".to_string()
+    // Collapsible Advanced section (Device / Runtime / Hotwords / VAD Sliders)
+    root_col = root_col.child(
+        div()
+            .id("asr-adv-toggle")
+            .pt_2()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(palette.text_muted)
+            .hover(move |s| s.text_color(palette.text))
+            .on_click(cx.listener(|this, _ev, _w, cx| {
+                this.asr_advanced = !this.asr_advanced;
+                cx.notify();
+            }))
+            .child(icon(
+                if view.asr_advanced {
+                    "chevron_down"
                 } else {
-                    format!("下载 {wanted}")
+                    "chevron_right"
                 },
-                if ready {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Primary
-                },
-                models.busy || wanted.is_empty() || !models.writable || wanted_installed,
-                palette,
-                cx.listener(move |this, _ev, _w, cx| {
-                    this.store.read(cx).call(
-                        "models.download",
-                        Some(json!({
-                            "runtime": rt_dl,
-                            "name": wanted_dl,
-                            "language": lg_dl,
-                            "device": dv_dl,
-                        })),
-                    );
-                }),
-            )
-        };
-
-        model_card = model_card.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .text_color(if !models.error.is_empty() || (!ready && !models.busy) {
-                            palette.danger
-                        } else {
-                            palette.text_muted
-                        })
-                        .child(status_text),
-                )
-                .child(action_btn),
-        );
-
-        root_col = root_col.child(model_card);
-    }
-
-    // Collapsible Advanced section
-    root_col = root_col.child(div().flex().child(button(
-        "asr-adv-toggle",
-        if view.asr_advanced {
-            "收起高级选项"
-        } else {
-            "展开高级选项（设备 / 热词 / VAD 切句）"
-        },
-        ButtonVariant::Quiet,
-        false,
-        palette,
-        cx.listener(|this, _ev, _w, cx| {
-            this.asr_advanced = !this.asr_advanced;
-            cx.notify();
-        }),
-    )));
+                14.0,
+                palette.text_muted,
+            ))
+            .child("高级设置 · 设备、热词与 VAD 切句"),
+    );
 
     if view.asr_advanced {
-        let mut dev_opts = vec![
-            ("自动".to_string(), "auto".to_string()),
-            ("NVIDIA GPU · CUDA".to_string(), "cuda".to_string()),
-            ("CPU".to_string(), "cpu".to_string()),
-        ];
+        let mut dev_opts: Vec<(&str, &str)> = vec![("自动", "auto"), ("CUDA", "cuda"), ("CPU", "cpu")];
         if cfg!(target_os = "macos") || device == "mps" {
-            dev_opts.insert(
-                2,
-                ("Apple Silicon · CoreML / Accelerate".to_string(), "mps".to_string()),
-            );
+            dev_opts.insert(2, ("CoreML", "mps"));
         }
 
         let s_dev = view.store.clone();
@@ -526,192 +691,181 @@ pub fn render(
         let lg_for_dev = language.clone();
         let s_draft = view.store.clone();
         let s_agc = view.store.clone();
+        let s_sil = view.store.clone();
+        let s_max = view.store.clone();
+        let s_min = view.store.clone();
+        let s_thr = view.store.clone();
 
-        let mut adv_card = card(palette);
+        let mut adv_group = surface_group(palette);
         if local {
             let rt_el = view
                 .asr_runtime_input
                 .update(cx, |i, cx| i.render_styled(palette, window, cx).into_any_element());
-            adv_card = adv_card
-                .child(field_block(
+            adv_group = adv_group
+                .child(setting_row(
                     "计算设备",
-                    None,
                     errors.get("asr.device").map(String::as_str),
                     palette,
-                    option_chips("asr-dev", &dev_opts, &device, palette, move |val, _w, cx| {
-                        let rt = rt_for_dev.clone();
-                        let lg = lg_for_dev.clone();
-                        s_dev.update(cx, |s, cx| {
-                            s.set_setting("asr.device", json!(val.clone()), cx);
-                            s.call(
-                                "models.refresh",
-                                Some(json!({ "runtime": rt, "language": lg, "device": val })),
-                            );
-                        });
-                    }),
+                    segmented_control(
+                        "asr-dev",
+                        &dev_opts,
+                        &device,
+                        palette,
+                        move |val, _w, cx| {
+                            let rt = rt_for_dev.clone();
+                            let lg = lg_for_dev.clone();
+                            s_dev.update(cx, |s, cx| {
+                                s.set_setting("asr.device", json!(val.clone()), cx);
+                                s.call(
+                                    "models.refresh",
+                                    Some(json!({ "runtime": rt, "language": lg, "device": val })),
+                                );
+                            });
+                        },
+                    ),
                 ))
-                .child(field_block(
-                    "模型运行环境",
-                    Some("留空使用内置环境，或填写含 faster-whisper 的 Python 路径。"),
+                .child(hairline(palette))
+                .child(field_row(
+                    "外部 Python 运行环境",
+                    Some("留空用内置环境"),
                     errors.get("asr.runtime").map(String::as_str),
                     palette,
                     rt_el,
                 ))
+                .child(hairline(palette))
                 .child(toggle_row(
                     "asr-live-draft",
-                    "实时草稿字幕",
-                    Some("高速引擎上先显示淡色草稿，切句后定稿并补全译文。"),
+                    "句中实时草稿字幕",
+                    None,
                     live_draft,
                     palette,
                     move |val, _w, cx| {
                         s_draft.update(cx, |s, cx| s.set_setting("asr.live_draft", json!(val), cx));
                     },
-                ));
+                ))
+                .child(hairline(palette));
         }
 
         let hw_el = view
             .asr_hotwords_input
             .update(cx, |i, cx| i.render_styled(palette, window, cx).into_any_element());
-        adv_card = adv_card.child(field_block(
-            "热词 / 专有名词",
-            Some("逗号分隔（如 ComfyUI, 错词 => 正词），适用于 X-ASR、Parakeet、SenseVoice、Whisper 与云端。"),
-            None,
-            palette,
-            hw_el,
-        ));
+        adv_group = adv_group
+            .child(field_row(
+                "热词与纠错规则",
+                Some("逗号分隔，支持 错词 => 正词"),
+                None,
+                palette,
+                hw_el,
+            ))
+            .child(hairline(palette));
 
-        // VAD presets row
-        let mut preset_row = div().flex().flex_wrap().gap_2();
-        for (idx, (_id, label, sil, max_s, thr)) in VAD_PRESETS.iter().enumerate() {
-            let active = (vad_silence - *sil).abs() < 1.0
-                && (vad_max_s - *max_s).abs() < 0.05
-                && (vad_thresh - *thr).abs() < 0.01;
-            let s_pre = view.store.clone();
-            let (sil_v, max_v, thr_v) = (*sil, *max_s, *thr);
-            preset_row = preset_row.child(
-                div()
-                    .id(("vad-preset", idx))
-                    .px_3()
-                    .py_1p5()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .bg(if active {
-                        palette.accent_soft
-                    } else {
-                        palette.surface_alt
-                    })
-                    .border_color(if active {
-                        palette.accent
-                    } else {
-                        palette.border
-                    })
-                    .on_click(move |_ev, _w, cx| {
-                        s_pre.update(cx, |s, cx| {
-                            s.set_setting("vad_silence_ms", json!(sil_v as i64), cx);
-                            s.set_setting("vad_max_segment_s", json!(max_v), cx);
-                            s.set_setting("vad_threshold", json!(thr_v), cx);
-                        });
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active { palette.accent } else { palette.text })
-                            .child(*label),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .child(format!("{:.0}ms · {:.1}s · {:.2}", sil_v, max_v, thr_v)),
-                    ),
-            );
-        }
-
-        adv_card = adv_card.child(field_block("切句场景预设", None, None, palette, preset_row));
-
-        let s_sil_d = view.store.clone();
-        let s_sil_i = view.store.clone();
-        let s_max_d = view.store.clone();
-        let s_max_i = view.store.clone();
-        let s_min_d = view.store.clone();
-        let s_min_i = view.store.clone();
-        let s_thr_d = view.store.clone();
-        let s_thr_i = view.store.clone();
-
-        adv_card = adv_card
-            .child(number_stepper(
+        let active_preset = VAD_PRESETS
+            .iter()
+            .find(|(_, _, sil, max_s, thr)| {
+                (vad_silence - *sil).abs() < 1.0
+                    && (vad_max_s - *max_s).abs() < 0.05
+                    && (vad_thresh - *thr).abs() < 0.01
+            })
+            .map(|(id, ..)| *id)
+            .unwrap_or("");
+        let s_pre = view.store.clone();
+        adv_group = adv_group
+            .child(setting_row(
+                "切句预设",
+                None,
+                palette,
+                segmented_control(
+                    "vad-preset",
+                    &[
+                        ("直播快语速", "live"),
+                        ("会议播客", "meeting"),
+                        ("强背景音", "noisy"),
+                    ],
+                    active_preset,
+                    palette,
+                    move |val, _w, cx| {
+                        if let Some((_, _, sil, max_s, thr)) =
+                            VAD_PRESETS.iter().find(|(id, ..)| *id == val)
+                        {
+                            let (sil_v, max_v, thr_v) = (*sil, *max_s, *thr);
+                            s_pre.update(cx, |s, cx| {
+                                s.set_setting("vad_silence_ms", json!(sil_v as i64), cx);
+                                s.set_setting("vad_max_segment_s", json!(max_v), cx);
+                                s.set_setting("vad_threshold", json!(thr_v), cx);
+                            });
+                        }
+                    },
+                ),
+            ))
+            .child(hairline(palette))
+            .child(slider_row(
                 "vad-sil",
                 "切句停顿",
                 format!("{:.0} ms", vad_silence),
-                vad_silence > 250.0,
-                vad_silence < 1000.0,
+                vad_silence,
+                250.0,
+                1000.0,
+                50.0,
                 None,
                 palette,
-                move |_ev, _w, cx| {
-                    let next = (vad_silence - 50.0).max(250.0) as i64;
-                    s_sil_d.update(cx, |s, cx| s.set_setting("vad_silence_ms", json!(next), cx));
-                },
-                move |_ev, _w, cx| {
-                    let next = (vad_silence + 50.0).min(1000.0) as i64;
-                    s_sil_i.update(cx, |s, cx| s.set_setting("vad_silence_ms", json!(next), cx));
+                move |next, _w, cx| {
+                    s_sil.update(cx, |s, cx| {
+                        s.set_setting("vad_silence_ms", json!(next.round() as i64), cx)
+                    });
                 },
             ))
-            .child(number_stepper(
+            .child(hairline(palette))
+            .child(slider_row(
                 "vad-max",
-                "最长句子",
-                format!("{:.1} 秒", vad_max_s),
-                vad_max_s > 1.0,
-                vad_max_s < 30.0,
+                "最长单句",
+                format!("{:.1} s", vad_max_s),
+                vad_max_s,
+                1.0,
+                30.0,
+                0.5,
                 None,
                 palette,
-                move |_ev, _w, cx| {
-                    let next = ((vad_max_s - 0.5).max(1.0) * 10.0).round() / 10.0;
-                    s_max_d.update(cx, |s, cx| s.set_setting("vad_max_segment_s", json!(next), cx));
-                },
-                move |_ev, _w, cx| {
-                    let next = ((vad_max_s + 0.5).min(30.0) * 10.0).round() / 10.0;
-                    s_max_i.update(cx, |s, cx| s.set_setting("vad_max_segment_s", json!(next), cx));
+                move |next, _w, cx| {
+                    s_max.update(cx, |s, cx| s.set_setting("vad_max_segment_s", json!(next), cx));
                 },
             ))
-            .child(number_stepper(
+            .child(hairline(palette))
+            .child(slider_row(
                 "vad-min",
                 "最短语音",
                 format!("{:.0} ms", vad_min_ms),
-                vad_min_ms > 50.0,
-                vad_min_ms < 1000.0,
+                vad_min_ms,
+                50.0,
+                1000.0,
+                50.0,
                 None,
                 palette,
-                move |_ev, _w, cx| {
-                    let next = (vad_min_ms - 50.0).max(50.0) as i64;
-                    s_min_d.update(cx, |s, cx| s.set_setting("vad_min_speech_ms", json!(next), cx));
-                },
-                move |_ev, _w, cx| {
-                    let next = (vad_min_ms + 50.0).min(1000.0) as i64;
-                    s_min_i.update(cx, |s, cx| s.set_setting("vad_min_speech_ms", json!(next), cx));
+                move |next, _w, cx| {
+                    s_min.update(cx, |s, cx| {
+                        s.set_setting("vad_min_speech_ms", json!(next.round() as i64), cx)
+                    });
                 },
             ))
-            .child(number_stepper(
+            .child(hairline(palette))
+            .child(slider_row(
                 "vad-thr",
-                "触发灵敏度 (VAD 阈值)",
+                "VAD 触发阈值",
                 format!("{:.2}", vad_thresh),
-                vad_thresh > 0.101,
-                vad_thresh < 0.899,
-                Some("数值越小越灵敏，环境嘈杂时调高。"),
+                vad_thresh,
+                0.10,
+                0.90,
+                0.05,
+                Some("数值越小越灵敏，嘈杂环境可调高"),
                 palette,
-                move |_ev, _w, cx| {
-                    let next = ((vad_thresh - 0.05).max(0.10) * 100.0).round() / 100.0;
-                    s_thr_d.update(cx, |s, cx| s.set_setting("vad_threshold", json!(next), cx));
-                },
-                move |_ev, _w, cx| {
-                    let next = ((vad_thresh + 0.05).min(0.90) * 100.0).round() / 100.0;
-                    s_thr_i.update(cx, |s, cx| s.set_setting("vad_threshold", json!(next), cx));
+                move |next, _w, cx| {
+                    s_thr.update(cx, |s, cx| s.set_setting("vad_threshold", json!(next), cx));
                 },
             ))
+            .child(hairline(palette))
             .child(toggle_row(
                 "vad-agc",
                 "自适应音频增益 (AGC)",
-                Some("自动平衡偏弱输入音量并抑制底噪爆音。"),
+                None,
                 agc_enabled,
                 palette,
                 move |val, _w, cx| {
@@ -719,7 +873,7 @@ pub fn render(
                 },
             ));
 
-        root_col = root_col.child(adv_card);
+        root_col = root_col.child(adv_group);
     }
 
     root_col

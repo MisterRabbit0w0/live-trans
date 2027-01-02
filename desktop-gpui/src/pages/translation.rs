@@ -1,18 +1,19 @@
-//! Page 3 — Translation: Local CTranslate2, Hybrid (local + LLM), and OpenAI-compatible
-//! backends, target language, style presets, glossary, local model catalog, and live probe.
-use gpui::{div, prelude::*, px, Context, FontWeight, Window};
+//! Page 3 — Translation: header master switch, segmented Local/Hybrid/OpenAI mode,
+//! unified local CTranslate2 catalog table, external endpoint presets + live probe, and glossary.
+use gpui::{div, prelude::*, px, rgba, Context, FontWeight, Window};
 use serde_json::json;
 
 use crate::app_view::ControlCenter;
 use crate::components::widgets::{
-    button, card, field_block, option_chips, page_heading, progress_bar, section_title,
-    status_badge, toggle_row, ButtonVariant,
+    button, button_with_icon, field_row, hairline, icon_button, option_chips, page_header,
+    progress_bar, radio_dot, section_heading, segmented_control, setting_row, status_dot,
+    surface_group, toggle_row, toggle_switch, ButtonVariant,
 };
 use crate::state::{read_bool, read_string};
-use crate::theme::Palette;
+use crate::theme::{mono_font_family, Palette};
 
 const PROVIDER_PRESETS: &[(&str, &str, &str, Option<&str>)] = &[
-    ("Ollama 本地", "http://localhost:11434/v1", "qwen2.5:7b-instruct", Some("ollama")),
+    ("Ollama", "http://localhost:11434/v1", "qwen2.5:7b-instruct", Some("ollama")),
     ("LM Studio", "http://localhost:1234/v1", "qwen2.5-7b-instruct", Some("lm-studio")),
     ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", None),
     ("SiliconFlow", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct", None),
@@ -104,58 +105,69 @@ pub fn render(
     let s_be = view.store.clone();
     let s_tl = view.store.clone();
     let s_ld = view.store.clone();
-    let s_lm = view.store.clone();
     let s_dt = view.store.clone();
     let s_st = view.store.clone();
 
-    let backend_opts = vec![
-        ("内置本地极速（离线秒译）".to_string(), "local".to_string()),
-        ("本地秒译 + LLM 精修".to_string(), "hybrid".to_string()),
-        ("外部接口 / Ollama".to_string(), "openai".to_string()),
-    ];
-    let local_dev_opts = vec![
-        ("自动".to_string(), "auto".to_string()),
-        ("CPU".to_string(), "cpu".to_string()),
-        ("NVIDIA GPU · CUDA".to_string(), "cuda".to_string()),
-    ];
-    let style_opts = vec![
-        ("直播口语".to_string(), "live".to_string()),
-        ("专业会议".to_string(), "meeting".to_string()),
-        ("精准直译".to_string(), "literal".to_string()),
-    ];
+    let header = page_header("翻译", palette).child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(if enabled {
+                        palette.text
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(if enabled { "已开启" } else { "仅显示原文" }),
+            )
+            .child(toggle_switch(
+                "mt-enabled",
+                enabled,
+                palette,
+                move |val, _w, cx| {
+                    s_en.update(cx, |s, cx| s.set_setting("translate.enabled", json!(val), cx));
+                },
+            )),
+    );
 
-    let mut top_card = card(palette).child(toggle_row(
-        "mt-enabled",
-        "开启实时翻译",
-        Some("关闭后仅显示与记录原文，不调用翻译引擎。"),
-        enabled,
-        palette,
-        move |val, _w, cx| {
-            s_en.update(cx, |s, cx| s.set_setting("translate.enabled", json!(val), cx));
-        },
-    ));
-
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(page_heading("翻译", None, palette));
-
+    let mut col = div().flex().flex_col().gap_3().child(header);
     if !enabled {
-        return col.child(top_card);
+        return col.child(
+            surface_group(palette).child(
+                div()
+                    .px_4()
+                    .py_4()
+                    .text_size(px(13.0))
+                    .text_color(palette.text_muted)
+                    .child("实时翻译已关闭，悬浮窗和记录将只输出识别原文。"),
+            ),
+        );
     }
 
-    top_card = top_card
-        .child(field_block(
+    let mode_group = surface_group(palette)
+        .child(setting_row(
             "翻译模式",
-            None,
             errors.get("translate.backend").map(String::as_str),
             palette,
-            option_chips("mt-backend", &backend_opts, &backend, palette, move |val, _w, cx| {
-                s_be.update(cx, |s, cx| s.set_setting("translate.backend", json!(val), cx));
-            }),
+            segmented_control(
+                "mt-backend",
+                &[
+                    ("内置本地", "local"),
+                    ("本地 + LLM 精修", "hybrid"),
+                    ("外部接口", "openai"),
+                ],
+                &backend,
+                palette,
+                move |val, _w, cx| {
+                    s_be.update(cx, |s, cx| s.set_setting("translate.backend", json!(val), cx));
+                },
+            ),
         ))
-        .child(field_block(
+        .child(hairline(palette))
+        .child(field_row(
             "目标语言",
             None,
             None,
@@ -173,98 +185,78 @@ pub fn render(
             ),
         ));
 
-    col = col.child(top_card);
+    col = col.child(mode_group);
 
-    // Local CTranslate2 section for `local` and `hybrid` modes
+    // Local CTranslate2 unified catalog section (`local` & `hybrid`)
     if backend == "local" || backend == "hybrid" {
-        let mut local_model_opts: Vec<(String, String)> =
-            vec![("自动选择".to_string(), "auto".to_string())];
-        for item in &tm.catalog {
-            let lbl = if item.installed {
-                format!("{} · 已安装", item.label)
-            } else {
-                format!("{}（{}）", item.label, item.size_hint)
-            };
-            local_model_opts.push((lbl, item.name.clone()));
-        }
-        for name in &tm.installed_names {
-            if !tm.catalog.iter().any(|c| &c.name == name) {
-                local_model_opts.push((format!("{name} · 已导入"), name.clone()));
-            }
-        }
-
         let dev_for_refresh = local_device.clone();
-        let mut local_card = card(palette)
+        let local_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pt_2()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text_muted)
+                    .child("本地 CTranslate2 引擎"),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(section_title("本地 CTranslate2 翻译模型", palette))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1p5()
-                            .child(button(
-                                "mt-m-open",
-                                "打开目录",
-                                ButtonVariant::Quiet,
-                                tm.directory.is_empty(),
-                                palette,
-                                cx.listener(|this, _ev, _w, cx| {
-                                    this.store
-                                        .read(cx)
-                                        .call("translate.models.openDirectory", None);
-                                }),
-                            ))
-                            .child(button(
-                                "mt-m-refresh",
-                                "刷新",
-                                ButtonVariant::Quiet,
-                                tm.busy,
-                                palette,
-                                cx.listener(move |this, _ev, _w, cx| {
-                                    this.store.read(cx).call(
-                                        "translate.models.refresh",
-                                        Some(json!({ "device": dev_for_refresh })),
-                                    );
-                                }),
-                            )),
-                    ),
-            )
-            .child(field_block(
+                    .gap_1()
+                    .child(icon_button(
+                        "mt-m-open",
+                        "folder",
+                        ButtonVariant::Quiet,
+                        tm.directory.is_empty(),
+                        palette,
+                        cx.listener(|this, _ev, _w, cx| {
+                            this.store
+                                .read(cx)
+                                .call("translate.models.openDirectory", None);
+                        }),
+                    ))
+                    .child(icon_button(
+                        "mt-m-refresh",
+                        "refresh",
+                        ButtonVariant::Quiet,
+                        tm.busy,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.store.read(cx).call(
+                                "translate.models.refresh",
+                                Some(json!({ "device": dev_for_refresh })),
+                            );
+                        }),
+                    )),
+            );
+
+        let mut local_group = surface_group(palette)
+            .child(setting_row(
                 "本地计算设备",
                 None,
-                None,
                 palette,
-                option_chips("mt-local-dev", &local_dev_opts, &local_device, palette, move |val, _w, cx| {
-                    s_ld.update(cx, |s, cx| {
-                        s.set_setting("translate.local_device", json!(val.clone()), cx);
-                        s.call("translate.models.refresh", Some(json!({ "device": val })));
-                    });
-                }),
-            ))
-            .child(field_block(
-                "本地模型",
-                Some("已导入的 Hy-MT3-1.8B 等微调模型会自动出现在此处。"),
-                errors.get("translate.local_model").map(String::as_str),
-                palette,
-                option_chips(
-                    "mt-local-model",
-                    &local_model_opts,
-                    &local_model,
+                segmented_control(
+                    "mt-local-dev",
+                    &[("自动", "auto"), ("CPU", "cpu"), ("CUDA", "cuda")],
+                    &local_device,
                     palette,
                     move |val, _w, cx| {
-                        s_lm.update(cx, |s, cx| {
-                            s.set_setting("translate.local_model", json!(val), cx)
+                        s_ld.update(cx, |s, cx| {
+                            s.set_setting("translate.local_device", json!(val.clone()), cx);
+                            s.call("translate.models.refresh", Some(json!({ "device": val })));
                         });
                     },
                 ),
             ))
+            .child(hairline(palette))
             .child(toggle_row(
                 "mt-draft-tr",
-                "句中草稿同步翻译（含日/韩 SOV 语序防翻转）",
-                Some("边说边出淡色译文草稿，定稿命中时 0 ms 直接复用。"),
+                "句中草稿同步翻译（含日/韩 SOV 防翻转）",
+                None,
                 draft_translate,
                 palette,
                 move |val, _w, cx| {
@@ -272,13 +264,79 @@ pub fn render(
                         s.set_setting("translate.draft_translate", json!(val), cx)
                     });
                 },
-            ));
+            ))
+            .child(hairline(palette));
 
-        // Catalog management rows
+        // Row 0: Auto local model
+        let auto_sel = local_model == "auto";
+        let s_auto = view.store.clone();
+        local_group = local_group.child(
+            div()
+                .id("mt-local-auto")
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .min_h(px(46.0))
+                .px_4()
+                .py_2()
+                .bg(if auto_sel {
+                    palette.accent_soft
+                } else {
+                    rgba(0x00000000)
+                })
+                .hover(move |s| {
+                    if auto_sel {
+                        s
+                    } else {
+                        s.bg(palette.surface_alt)
+                    }
+                })
+                .on_click(move |_ev, _w, cx| {
+                    s_auto.update(cx, |s, cx| s.set_setting("translate.local_model", json!("auto"), cx));
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(radio_dot(auto_sel, palette))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text)
+                                        .child("自动选择"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(palette.text_subtle)
+                                        .child(if tm.recommended.is_empty() {
+                                            "优先选用已安装的高质量模型".to_string()
+                                        } else {
+                                            format!("默认档位：{}", tm.recommended)
+                                        }),
+                                ),
+                        ),
+                ),
+        );
+
+        // Catalog rows (click row to select + inline download/delete/progress)
         for (idx, item) in tm.catalog.iter().enumerate() {
-            let name = item.name.clone();
+            local_group = local_group.child(hairline(palette));
+            let is_sel = local_model == item.name;
+            let name_pick = item.name.clone();
+            let name_dl = item.name.clone();
             let name_del = item.name.clone();
+            let s_pick = view.store.clone();
             let is_downloading_this = tm.state == "downloading" && tm.target == item.name;
+
             let action = if is_downloading_this {
                 button(
                     ("mt-cat-cancel", idx),
@@ -291,35 +349,56 @@ pub fn render(
                     }),
                 )
             } else if item.installed {
-                button(
-                    ("mt-cat-del", idx),
-                    "删除",
-                    ButtonVariant::Quiet,
-                    tm.busy,
-                    palette,
-                    cx.listener(move |this, _ev, _w, cx| {
-                        this.store
-                            .read(cx)
-                            .call("translate.models.remove", Some(json!({ "name": name_del })));
-                    }),
-                )
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .font_family(mono_font_family())
+                            .text_size(px(11.5))
+                            .text_color(palette.text_subtle)
+                            .child(item.installed_size.clone()),
+                    )
+                    .child(status_dot("已安装", "success", palette))
+                    .child(icon_button(
+                        ("mt-cat-del", idx),
+                        "trash",
+                        ButtonVariant::Quiet,
+                        tm.busy,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.store.read(cx).call(
+                                "translate.models.remove",
+                                Some(json!({ "name": name_del })),
+                            );
+                        }),
+                    ))
+                    .into_any_element()
             } else if item.downloadable {
-                button(
+                button_with_icon(
                     ("mt-cat-dl", idx),
+                    "download",
                     "下载",
-                    ButtonVariant::Primary,
+                    if is_sel {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
                     tm.busy || !tm.writable,
                     palette,
                     cx.listener(move |this, _ev, _w, cx| {
-                        this.store
-                            .read(cx)
-                            .call("translate.models.download", Some(json!({ "name": name })));
+                        this.store.read(cx).call(
+                            "translate.models.download",
+                            Some(json!({ "name": name_dl })),
+                        );
                     }),
                 )
             } else {
-                button(
+                button_with_icon(
                     ("mt-cat-dir", idx),
-                    "打开导入目录",
+                    "folder",
+                    "导入目录",
                     ButtonVariant::Secondary,
                     false,
                     palette,
@@ -331,79 +410,165 @@ pub fn render(
                 )
             };
 
-            local_card = local_card.child(
+            let mut row = div()
+                .id(("mt-cat-row", idx))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(if is_sel {
+                    palette.accent_soft
+                } else {
+                    rgba(0x00000000)
+                })
+                .hover(move |s| {
+                    if is_sel {
+                        s
+                    } else {
+                        s.bg(palette.surface_alt)
+                    }
+                })
+                .on_click(move |_ev, _w, cx| {
+                    s_pick.update(cx, |s, cx| {
+                        s.set_setting("translate.local_model", json!(name_pick.clone()), cx)
+                    });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .min_h(px(34.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .min_w(px(0.0))
+                                .child(radio_dot(is_sel, palette))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(if is_sel {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(palette.text)
+                                                .child(item.label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(palette.text_subtle)
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    item.languages, item.size_hint
+                                                )),
+                                        ),
+                                ),
+                        )
+                        .child(action),
+                );
+
+            if is_downloading_this {
+                row = row.child(
+                    div()
+                        .pl_6()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_family(mono_font_family())
+                                .text_size(px(11.0))
+                                .text_color(palette.text_muted)
+                                .child(format!("正在下载 {}", tm.progress_text)),
+                        )
+                        .child(progress_bar(tm.progress, palette)),
+                );
+            }
+            local_group = local_group.child(row);
+        }
+
+        // Imported custom local models not in built-in catalog
+        for (idx, custom_name) in tm
+            .installed_names
+            .iter()
+            .filter(|n| !tm.catalog.iter().any(|c| &c.name == *n))
+            .enumerate()
+        {
+            local_group = local_group.child(hairline(palette));
+            let is_sel = local_model == *custom_name;
+            let pick_name = custom_name.clone();
+            let s_pick = view.store.clone();
+            local_group = local_group.child(
                 div()
+                    .id(("mt-custom-row", idx))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .px_2p5()
+                    .min_h(px(42.0))
+                    .px_4()
                     .py_2()
-                    .rounded(px(8.0))
-                    .bg(palette.surface_alt)
+                    .bg(if is_sel {
+                        palette.accent_soft
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(move |s| {
+                        if is_sel {
+                            s
+                        } else {
+                            s.bg(palette.surface_alt)
+                        }
+                    })
+                    .on_click(move |_ev, _w, cx| {
+                        s_pick.update(cx, |s, cx| {
+                            s.set_setting("translate.local_model", json!(pick_name.clone()), cx)
+                        });
+                    })
                     .child(
                         div()
-                            .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap_0p5()
+                            .items_center()
+                            .gap_3()
+                            .child(radio_dot(is_sel, palette))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(palette.text)
-                                            .child(item.label.clone()),
-                                    )
-                                    .when(item.installed, |this| {
-                                        this.child(status_badge(
-                                            if item.installed_size.is_empty() {
-                                                "已安装".to_string()
-                                            } else {
-                                                item.installed_size.clone()
-                                            },
-                                            "success",
-                                            palette,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_muted)
-                                    .child(format!("{} · {}", item.languages, item.size_hint)),
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text)
+                                    .child(custom_name.clone()),
                             ),
                     )
-                    .child(action),
+                    .child(status_dot("已导入", "accent", palette)),
             );
         }
 
-        if tm.state == "downloading" {
-            local_card = local_card
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text)
-                        .child(format!("正在下载 {}  {}", tm.target, tm.progress_text)),
-                )
-                .child(progress_bar(tm.progress, palette));
+        if let Some(err) = errors.get("translate.local_model") {
+            local_group = local_group
+                .child(hairline(palette))
+                .child(div().px_4().py_2().text_size(px(12.0)).text_color(palette.danger).child(err.clone()));
         }
         if !tm.error.is_empty() {
-            local_card = local_card.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.danger)
-                    .child(tm.error.clone()),
-            );
+            local_group = local_group
+                .child(hairline(palette))
+                .child(div().px_4().py_2().text_size(px(12.0)).text_color(palette.danger).child(tm.error.clone()));
         }
-        col = col.child(local_card);
+
+        col = col.child(local_header).child(local_group);
     }
 
-    // OpenAI-compatible external endpoint section for `openai` and `hybrid`
+    // OpenAI-compatible external endpoint (`openai` & `hybrid`)
     if backend == "openai" || backend == "hybrid" {
         let mut preset_row = div().flex().flex_wrap().gap_1p5();
         for (idx, (label, url, mdl, key_opt)) in PROVIDER_PRESETS.iter().enumerate() {
@@ -439,35 +604,65 @@ pub fn render(
             .mt_model_input
             .update(cx, |i, cx| i.render_styled(palette, window, cx).into_any_element());
 
-        let mut ext_card = card(palette)
-            .child(section_title("外部接口 / Ollama 配置", palette))
-            .child(field_block("常用预设", None, None, palette, preset_row))
-            .child(field_block(
+        let mut ext_group = surface_group(palette)
+            .child(field_row("快速填入预设", None, None, palette, preset_row))
+            .child(hairline(palette))
+            .child(field_row(
                 "接口地址",
-                None,
+                Some("OpenAI 兼容 /v1"),
                 errors.get("translate.base_url").map(String::as_str),
                 palette,
                 url_el,
             ))
-            .child(field_block("API 密钥", None, None, palette, key_el))
-            .child(field_block(
+            .child(hairline(palette))
+            .child(field_row("API 密钥", None, None, palette, key_el))
+            .child(hairline(palette))
+            .child(field_row(
                 "模型名称",
                 None,
                 errors.get("translate.model").map(String::as_str),
                 palette,
                 mdl_el,
-            ))
+            ));
+
+        if !view.mt_remote_models.is_empty() {
+            let remote_opts: Vec<(String, String)> = view
+                .mt_remote_models
+                .iter()
+                .take(16)
+                .map(|m| (m.clone(), m.clone()))
+                .collect();
+            let s_rm = view.store.clone();
+            ext_group = ext_group.child(hairline(palette)).child(field_row(
+                "已拉取模型",
+                None,
+                None,
+                palette,
+                option_chips("mt-remote-m", &remote_opts, &ext_model, palette, move |val, _w, cx| {
+                    s_rm.update(cx, |s, cx| s.set_setting("translate.model", json!(val), cx));
+                }),
+            ));
+        }
+
+        let probe_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_4()
+            .py_2p5()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(button(
+                    .child(button_with_icon(
                         "mt-fetch-models",
+                        "refresh",
                         if view.mt_fetching_models {
                             "获取中…"
                         } else {
-                            "拉取可用模型"
+                            "拉取模型"
                         },
                         ButtonVariant::Secondary,
                         view.mt_fetching_models,
@@ -476,8 +671,9 @@ pub fn render(
                             this.fetch_remote_translate_models(cx);
                         }),
                     ))
-                    .child(button(
+                    .child(button_with_icon(
                         "mt-probe",
+                        "zap",
                         if view.mt_probing {
                             "测试中…"
                         } else {
@@ -490,69 +686,69 @@ pub fn render(
                             this.probe_translation(cx);
                         }),
                     )),
-            );
+            )
+            .when_some(view.mt_probe_result.clone(), |el, res| {
+                el.child(if res.ok {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(status_dot(format!("{:.0} ms", res.latency_ms), "success", palette))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(palette.text_muted)
+                                .child(res.sample),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(palette.danger)
+                        .child(res.message)
+                        .into_any_element()
+                })
+            });
 
-        if !view.mt_remote_models.is_empty() {
-            let remote_opts: Vec<(String, String)> = view
-                .mt_remote_models
-                .iter()
-                .take(16)
-                .map(|m| (m.clone(), m.clone()))
-                .collect();
-            let s_rm = view.store.clone();
-            ext_card = ext_card.child(field_block(
-                "已拉取模型（点击填入）",
-                None,
-                None,
-                palette,
-                option_chips("mt-remote-m", &remote_opts, &ext_model, palette, move |val, _w, cx| {
-                    s_rm.update(cx, |s, cx| s.set_setting("translate.model", json!(val), cx));
-                }),
-            ));
-        }
+        ext_group = ext_group.child(hairline(palette)).child(probe_bar);
 
-        if let Some(res) = &view.mt_probe_result {
-            let msg = if res.ok {
-                format!("连接正常 ({:.0} ms)：{}", res.latency_ms, res.sample)
-            } else {
-                format!("测试失败：{}", res.message)
-            };
-            ext_card = ext_card.child(
-                div()
-                    .text_xs()
-                    .text_color(if res.ok {
-                        palette.success
-                    } else {
-                        palette.danger
-                    })
-                    .child(msg),
-            );
-        }
-        col = col.child(ext_card);
+        col = col
+            .child(section_heading("外部接口 / Ollama", palette))
+            .child(ext_group);
     }
 
-    // Style & Glossary card
+    // Style & Glossary section
     let gloss_el = view
         .mt_glossary_input
         .update(cx, |i, cx| i.render_styled(palette, window, cx).into_any_element());
-    let style_card = card(palette)
-        .child(section_title("翻译风格与术语表", palette))
-        .child(field_block(
+    let style_group = surface_group(palette)
+        .child(setting_row(
             "口语风格",
             None,
-            None,
             palette,
-            option_chips("mt-style", &style_opts, &style, palette, move |val, _w, cx| {
-                s_st.update(cx, |s, cx| s.set_setting("translate.style", json!(val), cx));
-            }),
+            segmented_control(
+                "mt-style",
+                &[
+                    ("直播口语", "live"),
+                    ("专业会议", "meeting"),
+                    ("精准直译", "literal"),
+                ],
+                &style,
+                palette,
+                move |val, _w, cx| {
+                    s_st.update(cx, |s, cx| s.set_setting("translate.style", json!(val), cx));
+                },
+            ),
         ))
-        .child(field_block(
+        .child(hairline(palette))
+        .child(field_row(
             "自定义术语表",
-            Some("每行一条（如 LiveTrans => 实时同传），支持 # 注释，同时作用于本地和外部翻译。"),
+            Some("每行一条 原词 => 译词"),
             None,
             palette,
             gloss_el,
         ));
 
-    col.child(style_card)
+    col.child(section_heading("风格与术语", palette))
+        .child(style_group)
 }

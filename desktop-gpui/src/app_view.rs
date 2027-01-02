@@ -1,32 +1,39 @@
-//! Main Control Center window view: 7-page sidebar navigation, live transport dock,
+//! Main Control Center shell: OS-native integrated titlebar (Windows 11 Snap Layouts &
+//! macOS traffic-light inset), vector-icon 7-page navigation rail, live transport dock,
 //! notice & crash-recovery banners, sticky Apply/Discard footer, and Quit dialog.
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, rgba, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Render, Subscription, Window,
+    div, prelude::*, px, rgb, rgba, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, KeyDownEvent, Render, Subscription, Window, WindowControlArea,
 };
 use serde_json::{json, Value};
 
+use crate::components::icons::{brand_mark, icon, icon_inherited};
 use crate::components::text_input::TextInput;
-use crate::components::widgets::{button, notice_banner, ButtonVariant};
+use crate::components::widgets::{
+    button, button_with_icon, icon_button, notice_banner, status_dot, ButtonVariant,
+};
 use crate::pages;
 use crate::state::{
     dirty_pages, needs_advanced, page_for_path, read_string, ExportResult, RecordDetail,
     RecordItem, TranslateModelsResult, TranslateTestResult,
 };
 use crate::store::{AppStore, StoreEvent};
-use crate::theme::resolve_palette;
+use crate::theme::{mono_font_family, resolve_palette, ui_font_family, Palette};
 
-const NAV_PAGES: &[&str] = &[
-    "概览",
-    "声音来源",
-    "语音识别",
-    "翻译",
-    "字幕外观",
-    "记录与纪要",
-    "通用",
+const NAV_ITEMS: &[(&str, &str)] = &[
+    ("概览", "overview"),
+    ("声音来源", "audio"),
+    ("语音识别", "mic"),
+    ("翻译", "translate"),
+    ("字幕外观", "subtitles"),
+    ("记录与纪要", "history"),
+    ("通用", "settings"),
 ];
+
+const SIDEBAR_WIDTH: f32 = 216.0;
+const TITLEBAR_HEIGHT: f32 = 38.0;
 
 pub struct ControlCenter {
     pub store: Entity<AppStore>,
@@ -75,6 +82,7 @@ fn make_setting_input(
     placeholder: &'static str,
     secret: bool,
     multiline: bool,
+    monospace: bool,
     cx: &mut Context<ControlCenter>,
 ) -> Entity<TextInput> {
     let initial = read_string(&store.read(cx).state.settings.draft, path);
@@ -83,6 +91,7 @@ fn make_setting_input(
         TextInput::new(cx, placeholder, initial)
             .secret(secret)
             .multiline(multiline)
+            .monospace(monospace)
             .on_change(move |val, _window, cx| {
                 let text = val.to_string();
                 store_handle.update(cx, |s, cx| {
@@ -131,20 +140,29 @@ impl ControlCenter {
             _ => {}
         });
 
-        let audio_process_input =
-            make_setting_input(&store, "audio_process_name", "输入进程名，如 chrome.exe", false, false, cx);
+        let audio_process_input = make_setting_input(
+            &store,
+            "audio_process_name",
+            "chrome.exe / obs64.exe",
+            false,
+            false,
+            true,
+            cx,
+        );
         let asr_runtime_input = make_setting_input(
             &store,
             "asr.runtime",
-            "留空使用内置运行环境，或填写 Python 路径",
+            "留空使用内置环境，或填写 Python 路径",
             false,
             false,
+            true,
             cx,
         );
         let asr_hotwords_input = make_setting_input(
             &store,
             "asr.hotwords",
             "ComfyUI, 错词 => 正词",
+            false,
             false,
             false,
             cx,
@@ -155,16 +173,25 @@ impl ControlCenter {
             "https://api.groq.com/openai/v1",
             false,
             false,
+            true,
             cx,
         );
-        let asr_cloud_key_input =
-            make_setting_input(&store, "asr.cloud_api_key", "API Key", true, false, cx);
+        let asr_cloud_key_input = make_setting_input(
+            &store,
+            "asr.cloud_api_key",
+            "sk-...",
+            true,
+            false,
+            true,
+            cx,
+        );
         let asr_cloud_model_input = make_setting_input(
             &store,
             "asr.cloud_model",
             "whisper-large-v3-turbo",
             false,
             false,
+            true,
             cx,
         );
         let mt_base_url_input = make_setting_input(
@@ -173,27 +200,39 @@ impl ControlCenter {
             "http://localhost:11434/v1",
             false,
             false,
+            true,
             cx,
         );
-        let mt_api_key_input =
-            make_setting_input(&store, "translate.api_key", "API Key（本地可填 ollama）", true, false, cx);
+        let mt_api_key_input = make_setting_input(
+            &store,
+            "translate.api_key",
+            "API Key（本地填 ollama）",
+            true,
+            false,
+            true,
+            cx,
+        );
         let mt_model_input = make_setting_input(
             &store,
             "translate.model",
             "qwen2.5:7b-instruct",
             false,
             false,
+            true,
             cx,
         );
         let mt_glossary_input = make_setting_input(
             &store,
             "translate.glossary",
-            "每行一条术语映射，例如 LiveTrans => 实时同传",
+            "LiveTrans => 实时同传\n# 支持井号注释",
             false,
             true,
+            false,
             cx,
         );
-        let record_search_input = cx.new(|cx| TextInput::new(cx, "搜索原文或译文关键词…", ""));
+        let record_search_input = cx.new(|cx| {
+            TextInput::new(cx, "搜索原文或译文…", "").search(true)
+        });
 
         Self {
             store,
@@ -201,7 +240,7 @@ impl ControlCenter {
             _subscriptions: vec![sub_obs, sub_evt],
             current_page: 0,
             asr_advanced: false,
-            subtitle_preview_backdrop: "dark".to_string(),
+            subtitle_preview_backdrop: "video".to_string(),
             audio_process_input,
             asr_runtime_input,
             asr_hotwords_input,
@@ -231,7 +270,7 @@ impl ControlCenter {
     }
 
     pub fn navigate(&mut self, index: usize, cx: &mut Context<Self>) {
-        let clamped = index.min(NAV_PAGES.len() - 1);
+        let clamped = index.min(NAV_ITEMS.len() - 1);
         self.current_page = clamped;
         match clamped {
             1 => self.store.read(cx).call("app.refreshDevices", None),
@@ -455,7 +494,7 @@ impl ControlCenter {
                         if let Ok(exported) = serde_json::from_value::<ExportResult>(val) {
                             cx.write_to_clipboard(ClipboardItem::new_string(exported.content));
                             view.record_feedback = Some((
-                                format!("已复制 {} 内容到剪贴板", exported.filename),
+                                format!("已复制 {}", exported.filename),
                                 false,
                             ));
                         }
@@ -508,8 +547,14 @@ impl ControlCenter {
             return;
         }
         match ks.key.as_str() {
-            "," => self.navigate(6, cx),
-            "enter" => {
+            "1" => self.navigate(0, cx),
+            "2" => self.navigate(1, cx),
+            "3" => self.navigate(2, cx),
+            "4" => self.navigate(3, cx),
+            "5" => self.navigate(4, cx),
+            "6" => self.navigate(5, cx),
+            "7" | "," => self.navigate(6, cx),
+            "enter" | "s" => {
                 let s = self.store.read(cx);
                 if s.state.settings.dirty && !s.state.app.busy {
                     s.call("app.applySettings", None);
@@ -518,6 +563,145 @@ impl ControlCenter {
             "q" => self.store.read(cx).call("app.requestQuit", None),
             _ => {}
         }
+    }
+
+    fn render_titlebar(
+        &self,
+        palette: Palette,
+        runtime_state: &str,
+        rms_db: f64,
+        maximized: bool,
+    ) -> impl IntoElement {
+        let is_macos = cfg!(target_os = "macos");
+        let is_windows = cfg!(target_os = "windows");
+        let is_running = runtime_state == "running";
+
+        let mut left_brand = div()
+            .w(px(SIDEBAR_WIDTH))
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(palette.sidebar)
+            .border_r_1()
+            .border_color(palette.border)
+            .window_control_area(WindowControlArea::Drag);
+
+        left_brand = if is_macos {
+            left_brand.pl(px(78.0)).pr_3()
+        } else {
+            left_brand.px_4()
+        };
+
+        left_brand = left_brand
+            .child(brand_mark(18.0, palette))
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text)
+                    .child("LiveTrans"),
+            )
+            .child(
+                div()
+                    .font_family(mono_font_family())
+                    .text_size(px(11.0))
+                    .text_color(palette.text_subtle)
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+            );
+
+        let db_str = if rms_db <= -59.5 {
+            "-60 dB".to_string()
+        } else {
+            format!("{:.0} dB", rms_db)
+        };
+
+        let right_drag = div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl_6()
+            .bg(palette.canvas)
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .when(is_running, |el| {
+                        el.child(status_dot("实时运行中", "success", palette))
+                            .child(
+                                div()
+                                    .font_family(mono_font_family())
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_subtle)
+                                    .child(db_str),
+                            )
+                    }),
+            )
+            .when(is_windows, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .child(
+                            div()
+                                .id("win-min")
+                                .w(px(46.0))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .window_control_area(WindowControlArea::Min)
+                                .hover(move |s| s.bg(palette.surface_hover))
+                                .child(icon("minus", 12.0, palette.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .id("win-max")
+                                .w(px(46.0))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .window_control_area(WindowControlArea::Max)
+                                .hover(move |s| s.bg(palette.surface_hover))
+                                .child(icon(
+                                    if maximized { "restore" } else { "maximize" },
+                                    11.5,
+                                    palette.text_muted,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("win-close")
+                                .w(px(46.0))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .window_control_area(WindowControlArea::Close)
+                                .text_color(palette.text_muted)
+                                .hover(|s| s.bg(rgb(0xc42b1c)).text_color(rgb(0xffffff)))
+                                .child(icon_inherited("close", 12.5)),
+                        ),
+                )
+            });
+
+        div()
+            .w_full()
+            .h(px(TITLEBAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(palette.border)
+            .child(left_brand)
+            .child(right_drag)
     }
 }
 
@@ -543,6 +727,7 @@ impl Render for ControlCenter {
             notice_err,
             core_exited,
             quit_open,
+            rms_db,
         ) = {
             let s = self.store.read(cx);
             let draft = &s.state.settings.draft;
@@ -565,19 +750,30 @@ impl Render for ControlCenter {
                 app.notice_is_error,
                 s.core_exited,
                 s.quit_confirm_open,
+                s.audio_level.rms_db,
             )
         };
 
         let palette = resolve_palette(&theme_pref, &accent_pref, window.appearance());
         let is_running = runtime_state == "running";
         let is_paused = runtime_state == "paused";
+        let can_stop = matches!(
+            runtime_state.as_str(),
+            "starting" | "running" | "paused" | "stopping"
+        );
         let state_label = match runtime_state.as_str() {
             "running" => "正在运行",
             "paused" => "已暂停",
             "starting" => "准备中",
             "stopping" => "停止中",
             "error" => "需要检查",
-            _ => "尚未开始",
+            _ => "待机就绪",
+        };
+        let state_tone = match runtime_state.as_str() {
+            "running" => "success",
+            "paused" | "starting" | "stopping" => "warning",
+            "error" => "danger",
+            _ => "neutral",
         };
         let mode_badge = match (translate_on, record_on) {
             (true, true) => "翻译 · 记录",
@@ -585,39 +781,37 @@ impl Render for ControlCenter {
             (false, true) => "识别 · 记录",
             (false, false) => "仅识别",
         };
-        let led_color = match runtime_state.as_str() {
-            "running" => palette.success,
-            "paused" | "starting" | "stopping" => palette.warning,
-            "error" => palette.danger,
-            _ => palette.text_subtle,
-        };
+        let custom_titlebar = cfg!(any(target_os = "windows", target_os = "macos"));
 
-        // Sidebar navigation rail
-        let mut nav_list = div().flex().flex_col().gap_1();
-        for (idx, title) in NAV_PAGES.iter().enumerate() {
+        // Navigation rail items with SVG icons and crisp active indicator bar
+        let mut nav_list = div().flex().flex_col().gap_0p5();
+        for (idx, (title, icon_name)) in NAV_ITEMS.iter().enumerate() {
             let active = idx == self.current_page;
             let has_dirty = dirty_set.contains(&idx);
+            let fg = if active { palette.text } else { palette.text_muted };
+            let ic_color = if active { palette.accent } else { palette.text_muted };
+
             nav_list = nav_list.child(
                 div()
                     .id(("nav-item", idx))
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .h(px(36.0))
-                    .rounded(px(8.0))
+                    .px_2p5()
+                    .h(px(34.0))
+                    .rounded(px(7.0))
                     .bg(if active {
-                        palette.accent_soft
+                        palette.surface
                     } else {
                         rgba(0x00000000)
                     })
-                    .text_sm()
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
+                    .border_1()
+                    .border_color(if active {
+                        palette.border
                     } else {
-                        FontWeight::NORMAL
+                        rgba(0x00000000)
                     })
-                    .text_color(if active { palette.accent } else { palette.text })
                     .hover(move |s| {
                         if active {
                             s
@@ -628,12 +822,40 @@ impl Render for ControlCenter {
                     .on_click(cx.listener(move |this, _ev, _w, cx| {
                         this.navigate(idx, cx);
                     }))
-                    .child(*title)
+                    .when(active, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(-1.0))
+                                .top(px(8.0))
+                                .w(px(3.0))
+                                .h(px(16.0))
+                                .rounded(px(1.5))
+                                .bg(palette.accent),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(icon(icon_name, 15.0, ic_color))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(fg)
+                                    .child(*title),
+                            ),
+                    )
                     .when(has_dirty, |this| {
                         this.child(
                             div()
-                                .w(px(6.0))
-                                .h(px(6.0))
+                                .size(px(6.0))
                                 .rounded(px(3.0))
                                 .bg(palette.accent),
                         )
@@ -641,10 +863,63 @@ impl Render for ControlCenter {
             );
         }
 
+        // Bottom live transport dock (SVG icons, zero single-char placeholders)
+        let mut dock_actions = div().flex().items_center().gap_1p5().child(
+            div().flex_1().child(button_with_icon(
+                "dock-play",
+                if is_running { "pause" } else { "play" },
+                if is_running {
+                    "暂停"
+                } else if is_paused {
+                    "继续"
+                } else {
+                    "开始"
+                },
+                if is_running {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Primary
+                },
+                busy,
+                palette,
+                cx.listener(|this, _ev, _w, cx| {
+                    this.store.read(cx).call("app.togglePause", None);
+                }),
+            )),
+        );
+
+        if can_stop {
+            dock_actions = dock_actions.child(icon_button(
+                "dock-stop",
+                "stop",
+                ButtonVariant::Secondary,
+                busy,
+                palette,
+                cx.listener(|this, _ev, _w, cx| {
+                    this.store.read(cx).call("app.stop", None);
+                }),
+            ));
+        }
+
+        dock_actions = dock_actions.child(icon_button(
+            "dock-sub",
+            if subtitle_visible { "eye" } else { "eye_off" },
+            if subtitle_visible {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            false,
+            palette,
+            cx.listener(|this, _ev, _w, cx| {
+                this.store.read(cx).call("app.toggleSubtitles", None);
+            }),
+        ));
+
         let dock = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_2p5()
             .pt_3()
             .border_t_1()
             .border_color(palette.border)
@@ -652,117 +927,54 @@ impl Render for ControlCenter {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .justify_between()
                     .px_1()
-                    .child(div().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(led_color))
+                    .child(status_dot(state_label, state_tone, palette))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.text)
-                                    .child(state_label),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_muted)
-                                    .child(mode_badge),
-                            ),
+                            .text_size(px(11.5))
+                            .text_color(palette.text_subtle)
+                            .child(mode_badge),
                     ),
             )
-            .child(
+            .child(dock_actions);
+
+        let mut sidebar_top = div().flex().flex_col().gap_2();
+        if !custom_titlebar {
+            sidebar_top = sidebar_top.child(
                 div()
                     .flex()
-                    .gap_1p5()
-                    .child(div().flex_1().child(button(
-                        "dock-play",
-                        if is_running {
-                            "暂停"
-                        } else if is_paused {
-                            "继续"
-                        } else {
-                            "开始"
-                        },
-                        if is_running {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Primary
-                        },
-                        busy,
-                        palette,
-                        cx.listener(|this, _ev, _w, cx| {
-                            this.store.read(cx).call("app.togglePause", None);
-                        }),
-                    )))
-                    .child(button(
-                        "dock-sub",
-                        if subtitle_visible { "隐" } else { "字" },
-                        if subtitle_visible {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        false,
-                        palette,
-                        cx.listener(|this, _ev, _w, cx| {
-                            this.store.read(cx).call("app.toggleSubtitles", None);
-                        }),
-                    )),
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .pb_2()
+                    .child(brand_mark(20.0, palette))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.text)
+                            .child("LiveTrans"),
+                    ),
             );
+        }
+        sidebar_top = sidebar_top.child(nav_list);
 
         let sidebar = div()
             .flex()
             .flex_col()
             .justify_between()
-            .w(px(208.0))
+            .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
             .p_3()
             .bg(palette.sidebar)
             .border_r_1()
             .border_color(palette.border)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .child(
-                                div()
-                                    .w(px(10.0))
-                                    .h(px(10.0))
-                                    .rounded(px(3.0))
-                                    .bg(palette.accent),
-                            )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(palette.text)
-                                    .child("LiveTrans"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_subtle)
-                                    .child("GPUI"),
-                            ),
-                    )
-                    .child(nav_list),
-            )
+            .child(sidebar_top)
             .child(dock);
 
-        // Active page body
+        // Active page content
         let page_body = match self.current_page {
             0 => pages::overview::render(self, palette, window, cx).into_any_element(),
             1 => pages::audio::render(self, palette, window, cx).into_any_element(),
@@ -779,9 +991,10 @@ impl Render for ControlCenter {
             .flex_col()
             .h_full()
             .min_w(px(0.0))
+            .min_h(px(0.0))
             .bg(palette.canvas);
 
-        // Crash / notice strip
+        // Crash / notice banner
         if core_exited.is_some() {
             content_col = content_col.child(
                 div()
@@ -790,16 +1003,15 @@ impl Render for ControlCenter {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div().flex_1().child(notice_banner(
-                            "核心进程已退出，请点击重启恢复连接。",
-                            true,
-                            palette,
-                            None,
-                        )),
-                    )
-                    .child(button(
+                    .child(div().flex_1().child(notice_banner(
+                        "核心进程已退出，请点击重启恢复连接。",
+                        true,
+                        palette,
+                        None,
+                    )))
+                    .child(button_with_icon(
                         "core-restart",
+                        "refresh",
                         "重启核心",
                         ButtonVariant::Primary,
                         false,
@@ -811,7 +1023,7 @@ impl Render for ControlCenter {
             );
         } else if !notice.is_empty() {
             let dismiss_store = self.store.clone();
-            content_col = content_col.child(div().px_6().pt_4().child(notice_banner(
+            content_col = content_col.child(div().px_6().pt_3().child(notice_banner(
                 &notice,
                 notice_err,
                 palette,
@@ -821,49 +1033,83 @@ impl Render for ControlCenter {
             )));
         }
 
-        // Scrollable page content
-        let max_page_w = if self.current_page == 5 {
-            px(1200.0)
-        } else {
-            px(760.0)
-        };
-        content_col = content_col.child(
-            div()
-                .id("main-scroll")
-                .flex_1()
-                .overflow_y_scroll()
-                .px_6()
-                .py_5()
-                .child(div().w_full().max_w(max_page_w).child(page_body)),
-        );
-
-        // Sticky Apply / Discard footer when settings are staged
-        if dirty {
+        // Full-height fluid workspaces (Overview & Records) vs centered reading column (Settings)
+        let is_fluid_workspace = self.current_page == 0 || self.current_page == 5;
+        if is_fluid_workspace {
             content_col = content_col.child(
                 div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(page_body),
+            );
+        } else {
+            content_col = content_col.child(
+                div()
+                    .id("main-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .px_8()
+                    .py_6()
+                    .flex()
+                    .justify_center()
+                    .child(div().w_full().max_w(px(760.0)).pb_8().child(page_body)),
+            );
+        }
+
+        // Sticky Apply / Discard bar when edits are staged
+        if dirty {
+            let shortcut_hint = if cfg!(target_os = "macos") {
+                "⌘↩"
+            } else {
+                "Ctrl+Enter"
+            };
+            let count = dirty_set.len().max(1);
+            content_col = content_col.child(
+                div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_3()
                     .px_6()
-                    .py_3()
+                    .py_2p5()
                     .bg(palette.surface)
                     .border_t_1()
                     .border_color(palette.border_strong)
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.text_muted)
-                            .child("有未应用的设置修改（Ctrl + Enter 立即应用）"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(7.0)).rounded(px(4.0)).bg(palette.accent))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text)
+                                    .child(format!("{count} 处配置待应用")),
+                            )
+                            .child(
+                                div()
+                                    .font_family(mono_font_family())
+                                    .text_size(px(11.0))
+                                    .text_color(palette.text_subtle)
+                                    .child(shortcut_hint),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap_2()
                             .child(button(
                                 "footer-discard",
-                                "还原修改",
+                                "还原",
                                 ButtonVariant::Quiet,
                                 busy,
                                 palette,
@@ -871,8 +1117,9 @@ impl Render for ControlCenter {
                                     this.store.read(cx).call("app.discardSettings", None);
                                 }),
                             ))
-                            .child(button(
+                            .child(button_with_icon(
                                 "footer-apply",
+                                "check",
                                 "应用设置",
                                 ButtonVariant::Primary,
                                 busy,
@@ -885,30 +1132,82 @@ impl Render for ControlCenter {
             );
         }
 
-        let mut root = div()
-            .relative()
+        let body_row = div()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
             .flex()
-            .size_full()
-            .bg(palette.canvas)
-            .text_color(palette.text)
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
             .child(sidebar)
             .child(content_col);
 
-        // Quit confirmation modal overlay
+        let mut root = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .font_family(ui_font_family())
+            .bg(palette.canvas)
+            .text_color(palette.text)
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down));
+
+        if custom_titlebar {
+            root = root.child(self.render_titlebar(
+                palette,
+                &runtime_state,
+                rms_db,
+                window.is_maximized(),
+            ));
+        }
+
+        root = root.child(body_row);
+
+        // OS-native Quit confirmation dialog
         if quit_open {
+            let cancel_btn = button(
+                "quit-cancel",
+                "返回设置",
+                ButtonVariant::Secondary,
+                false,
+                palette,
+                cx.listener(|this, _ev, _w, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.quit_confirm_open = false;
+                        cx.notify();
+                    });
+                }),
+            );
+            let confirm_btn = button(
+                "quit-confirm",
+                "丢弃并退出",
+                ButtonVariant::Danger,
+                false,
+                palette,
+                cx.listener(|this, _ev, _w, cx| {
+                    this.store.update(cx, |s, _cx| {
+                        s.quit_confirm_open = false;
+                        s.call("app.confirmQuit", None);
+                    });
+                }),
+            );
+            let mut dialog_actions = div().flex().justify_end().gap_2().pt_2();
+            if cfg!(target_os = "macos") {
+                dialog_actions = dialog_actions.child(cancel_btn).child(confirm_btn);
+            } else {
+                dialog_actions = dialog_actions.child(confirm_btn).child(cancel_btn);
+            }
+
             root = root.child(
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(rgba(0x00000088))
+                    .bg(rgba(0x00000090))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
                         div()
-                            .w(px(400.0))
+                            .w(px(380.0))
                             .p_5()
                             .rounded(px(12.0))
                             .bg(palette.surface)
@@ -916,53 +1215,21 @@ impl Render for ControlCenter {
                             .border_color(palette.border_strong)
                             .flex()
                             .flex_col()
-                            .gap_3()
+                            .gap_2p5()
                             .child(
                                 div()
-                                    .text_base()
+                                    .text_size(px(15.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.text)
                                     .child("还有未应用的修改"),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(12.5))
                                     .text_color(palette.text_muted)
-                                    .child("退出将丢弃设置草稿，已应用的配置会保留。"),
+                                    .child("直接退出将丢弃草稿修改，已生效的配置会保留。"),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .pt_2()
-                                    .child(button(
-                                        "quit-cancel",
-                                        "返回设置",
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        palette,
-                                        cx.listener(|this, _ev, _w, cx| {
-                                            this.store.update(cx, |s, cx| {
-                                                s.quit_confirm_open = false;
-                                                cx.notify();
-                                            });
-                                        }),
-                                    ))
-                                    .child(button(
-                                        "quit-confirm",
-                                        "丢弃并退出",
-                                        ButtonVariant::Danger,
-                                        false,
-                                        palette,
-                                        cx.listener(|this, _ev, _w, cx| {
-                                            this.store.update(cx, |s, _cx| {
-                                                s.quit_confirm_open = false;
-                                                s.call("app.confirmQuit", None);
-                                            });
-                                        }),
-                                    )),
-                            ),
+                            .child(dialog_actions),
                     ),
             );
         }

@@ -1,10 +1,12 @@
-//! Page 1 — Audio source: capture system loopback or a single target application.
-use gpui::{div, prelude::*, Context, Window};
+//! Page 1 — Audio source: segmented System/App scope with hairline radio selector list.
+use gpui::{div, prelude::*, px, rgba, Context, FontWeight, Window};
 use serde_json::json;
 
 use crate::app_view::ControlCenter;
+use crate::components::icons::icon;
 use crate::components::widgets::{
-    button, card, field_block, option_chips, page_heading, ButtonVariant,
+    button_with_icon, field_row, hairline, page_header, radio_dot, section_heading,
+    segmented_control, setting_row, surface_group, ButtonVariant,
 };
 use crate::state::read_string;
 use crate::theme::Palette;
@@ -21,8 +23,6 @@ pub fn render(
         process_name,
         devices,
         processes,
-        system_hint,
-        app_hint,
         discovery_error,
         refreshing,
         dev_err,
@@ -62,8 +62,6 @@ pub fn render(
             process_name,
             devices,
             processes,
-            app.audio_hints.system.clone(),
-            app.audio_hints.app.clone(),
             app.discovery_error.clone(),
             app.refreshing,
             errors.get("audio_device").cloned(),
@@ -74,104 +72,166 @@ pub fn render(
     view.audio_process_input
         .update(cx, |inp, cx| inp.sync_external(&process_name, window, cx));
 
-    let source_options = vec![
-        ("整个系统".to_string(), "system".to_string()),
-        ("指定软件".to_string(), "process".to_string()),
-    ];
-
-    let store_handle = view.store.clone();
-    let store_dev = view.store.clone();
-    let store_proc = view.store.clone();
-
-    let mut panel = card(palette).child(field_block(
+    let s_mode = view.store.clone();
+    let scope_group = surface_group(palette).child(setting_row(
         "捕获范围",
         None,
-        None,
         palette,
-        option_chips(
+        segmented_control(
             "audio-mode",
-            &source_options,
+            &[("整个系统", "system"), ("指定软件", "process")],
             &mode,
             palette,
             move |val, _w, cx| {
-                store_handle.update(cx, |s, cx| {
+                s_mode.update(cx, |s, cx| {
                     s.set_setting("audio_source_mode", json!(val), cx);
                 });
             },
         ),
     ));
 
+    let mut target_group = surface_group(palette);
     if mode == "system" {
-        panel = panel.child(field_block(
-            "输出设备",
-            Some(&system_hint),
-            dev_err.as_deref(),
-            palette,
-            option_chips(
-                "audio-dev",
-                &devices,
-                &device,
-                palette,
-                move |val, _w, cx| {
-                    store_dev.update(cx, |s, cx| {
-                        s.set_setting("audio_device", json!(val), cx);
-                    });
-                },
-            ),
-        ));
+        for (idx, (label, val)) in devices.iter().enumerate() {
+            if idx > 0 {
+                target_group = target_group.child(hairline(palette));
+            }
+            let selected = *val == device;
+            let val_s = val.clone();
+            let s_dev = view.store.clone();
+            target_group = target_group.child(
+                div()
+                    .id(("audio-dev-row", idx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .min_h(px(42.0))
+                    .px_4()
+                    .py_2()
+                    .bg(if selected {
+                        palette.accent_soft
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(move |s| {
+                        if selected {
+                            s
+                        } else {
+                            s.bg(palette.surface_alt)
+                        }
+                    })
+                    .on_click(move |_ev, _w, cx| {
+                        s_dev.update(cx, |s, cx| {
+                            s.set_setting("audio_device", json!(val_s.clone()), cx);
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(radio_dot(selected, palette))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(if selected {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(palette.text)
+                                    .child(label.clone()),
+                            ),
+                    )
+                    .when(selected, |el| el.child(icon("check", 14.0, palette.accent))),
+            );
+        }
+        if let Some(err) = dev_err {
+            target_group = target_group
+                .child(hairline(palette))
+                .child(div().px_4().py_2().text_size(px(12.0)).text_color(palette.danger).child(err));
+        }
     } else {
-        let mut proc_col = div().flex().flex_col().gap_2();
         if !processes.is_empty() {
-            proc_col = proc_col.child(option_chips(
-                "audio-proc-chip",
-                &processes,
-                &process_name,
-                palette,
-                move |val, _w, cx| {
-                    store_proc.update(cx, |s, cx| {
-                        s.set_setting("audio_process_name", json!(val), cx);
-                    });
-                },
-            ));
+            for (idx, (label, val)) in processes.iter().enumerate() {
+                if idx > 0 {
+                    target_group = target_group.child(hairline(palette));
+                }
+                let selected = *val == process_name;
+                let val_s = val.clone();
+                let s_proc = view.store.clone();
+                target_group = target_group.child(
+                    div()
+                        .id(("audio-proc-row", idx))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .min_h(px(40.0))
+                        .px_4()
+                        .py_2()
+                        .bg(if selected {
+                            palette.accent_soft
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .hover(move |s| {
+                            if selected {
+                                s
+                            } else {
+                                s.bg(palette.surface_alt)
+                            }
+                        })
+                        .on_click(move |_ev, _w, cx| {
+                            s_proc.update(cx, |s, cx| {
+                                s.set_setting("audio_process_name", json!(val_s.clone()), cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .child(radio_dot(selected, palette))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(if selected {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(palette.text)
+                                        .child(label.clone()),
+                                ),
+                        )
+                        .when(selected, |el| el.child(icon("check", 14.0, palette.accent))),
+                );
+            }
+            target_group = target_group.child(hairline(palette));
         }
         let proc_input_view = view.audio_process_input.update(cx, |inp, cx| {
             inp.render_styled(palette, window, cx).into_any_element()
         });
-        proc_col = proc_col.child(proc_input_view);
-        panel = panel.child(field_block(
-            "目标软件",
-            Some(&app_hint),
+        target_group = target_group.child(field_row(
+            "手动输入进程名",
+            Some("如 chrome.exe"),
             proc_err.as_deref(),
             palette,
-            proc_col,
+            proc_input_view,
         ));
     }
 
-    panel = panel.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .pt_1()
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(if discovery_error.is_empty() {
-                        palette.text_muted
-                    } else {
-                        palette.danger
-                    })
-                    .child(if discovery_error.is_empty() {
-                        "设备变更后，刷新列表并重新选择。".to_string()
-                    } else {
-                        discovery_error
-                    }),
-            )
-            .child(button(
+    let mut page = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            page_header("声音来源", palette).child(button_with_icon(
                 "audio-refresh",
-                if refreshing { "正在刷新…" } else { "刷新列表" },
+                "refresh",
+                if refreshing { "刷新中…" } else { "刷新设备" },
                 ButtonVariant::Secondary,
                 refreshing,
                 palette,
@@ -179,22 +239,26 @@ pub fn render(
                     this.store.read(cx).call("app.refreshDevices", None);
                 }),
             )),
-    );
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(page_heading(
-            "声音来源",
-            Some("捕获系统声音，或指定一个应用。"),
+        )
+        .child(scope_group)
+        .child(section_heading(
+            if mode == "system" {
+                "音频输出设备"
+            } else {
+                "运行中的应用"
+            },
             palette,
         ))
-        .child(panel)
-        .child(
+        .child(target_group);
+
+    if !discovery_error.is_empty() {
+        page = page.child(
             div()
-                .text_xs()
-                .text_color(palette.text_subtle)
-                .child("声音来源的修改将在应用设置后生效。"),
-        )
+                .text_size(px(12.0))
+                .text_color(palette.danger)
+                .child(discovery_error),
+        );
+    }
+
+    page
 }

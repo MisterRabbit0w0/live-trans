@@ -1,17 +1,18 @@
 //! Floating transparent always-on-top bilingual subtitle overlay window.
-//! Supports drag-to-move, Ctrl+wheel font resizing, hover quick toolbar, and
-//! native OS click-through cursor transparency on Windows and macOS.
+//! Supports drag-to-move, Ctrl+wheel font resizing, sleek vector-icon hover toolbar,
+//! and native OS click-through cursor transparency on Windows and macOS.
 use gpui::{
     div, prelude::*, px, rgb, rgba, ClipboardItem, Context, Entity, MouseButton, Render,
     ScrollEvent, Subscription, Window,
 };
 use serde_json::json;
 
+use crate::components::icons::icon;
 use crate::components::widgets::subtitle_entry;
 use crate::platform::apply_subtitle_overlay_style;
 use crate::state::{read_bool, read_f64};
 use crate::store::AppStore;
-use crate::theme::resolve_palette;
+use crate::theme::{resolve_palette, ui_font_family};
 
 pub struct SubtitleOverlay {
     store: Entity<AppStore>,
@@ -81,7 +82,8 @@ impl Render for SubtitleOverlay {
 
         let is_transparent = opacity <= 0.05;
         let opaque_backdrop = !is_transparent;
-        if self.last_click_through != Some(click_through) || self.last_opaque != Some(opaque_backdrop)
+        if self.last_click_through != Some(click_through)
+            || self.last_opaque != Some(opaque_backdrop)
         {
             self.last_click_through = Some(click_through);
             self.last_opaque = Some(opaque_backdrop);
@@ -110,9 +112,9 @@ impl Render for SubtitleOverlay {
         let alpha_byte = if is_transparent {
             0u32
         } else {
-            ((opacity.clamp(0.0, 1.0) * 0.85 * 255.0).round() as u32) & 0xff
+            ((opacity.clamp(0.0, 1.0) * 0.88 * 255.0).round() as u32) & 0xff
         };
-        let box_bg = rgba(0x06080c00 | alpha_byte);
+        let box_bg = rgba(0x070a1000 | alpha_byte);
 
         let show_status = (visible_finalized.is_empty() && draft_row.is_none())
             || matches!(
@@ -121,9 +123,9 @@ impl Render for SubtitleOverlay {
             );
         let status_text = if visible_finalized.is_empty() && draft_row.is_none() {
             if is_running {
-                "等待声音…".to_string()
+                "正在监听声音…".to_string()
             } else if status_title.is_empty() {
-                "尚未开始".to_string()
+                "待机就绪".to_string()
             } else {
                 status_title
             }
@@ -131,106 +133,127 @@ impl Render for SubtitleOverlay {
             status_title
         };
 
-        // Top compact hover pill toolbar (completely hidden when click-through is locked)
+        // Top compact floating icon capsule (completely absent when click-through is locked)
         let mut top_bar = div()
             .h(px(30.0))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .px_3();
 
         if !click_through && self.hovered {
-            let pill_btn = |id: &'static str,
-                            label: &'static str,
-                            on_click: Box<dyn Fn(&mut SubtitleOverlay, &mut Window, &mut Context<SubtitleOverlay>)>| {
-                div()
+            let pill_icon = |id: &'static str,
+                             ic: &'static str,
+                             label: Option<&'static str>,
+                             on_click: Box<
+                                 dyn Fn(&mut SubtitleOverlay, &mut Window, &mut Context<SubtitleOverlay>),
+                             >| {
+                let mut btn = div()
                     .id(id)
-                    .px_2()
                     .h(px(22.0))
-                    .rounded(px(11.0))
+                    .px(px(if label.is_some() { 7.0 } else { 5.0 }))
+                    .rounded(px(6.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_xs()
+                    .gap_1()
+                    .text_size(px(11.5))
                     .text_color(rgb(0xdbe4f0))
-                    .hover(|s| s.bg(rgba(0xffffff24)).text_color(rgb(0xffffff)))
+                    .hover(|s| s.bg(rgba(0xffffff22)).text_color(rgb(0xffffff)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _ev, window, cx| {
                         on_click(this, window, cx);
                     }))
-                    .child(label)
+                    .child(icon(ic, 12.5, rgb(0xe2e8f0)));
+                if let Some(lbl) = label {
+                    btn = btn.child(lbl);
+                }
+                btn
             };
 
+            let sep = || div().w(px(1.0)).h(px(12.0)).bg(rgba(0xffffff20));
             let copy_val = latest_text.clone();
             top_bar = top_bar.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .px_2()
+                    .px_1p5()
                     .py_0p5()
-                    .rounded(px(999.0))
-                    .bg(rgba(0x10141ce0))
+                    .rounded(px(8.0))
+                    .bg(rgba(0x0c1018e8))
                     .border_1()
-                    .border_color(rgba(0xffffff28))
-                    .child(pill_btn(
+                    .border_color(rgba(0xffffff26))
+                    .child(pill_icon(
                         "ov-pill-pause",
-                        if is_running { "暂停" } else { "继续" },
+                        if is_running { "pause" } else { "play" },
+                        Some(if is_running { "暂停" } else { "继续" }),
                         Box::new(|this, _w, cx| {
                             this.store.read(cx).call("app.togglePause", None);
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(sep())
+                    .child(pill_icon(
                         "ov-pill-dec",
-                        "A-",
+                        "minus",
+                        None,
                         Box::new(|this, _w, cx| {
                             this.store
                                 .read(cx)
                                 .call("app.adjustFont", Some(json!({ "delta": -2 })));
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(pill_icon(
                         "ov-pill-inc",
-                        "A+",
+                        "plus",
+                        None,
                         Box::new(|this, _w, cx| {
                             this.store
                                 .read(cx)
                                 .call("app.adjustFont", Some(json!({ "delta": 2 })));
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(sep())
+                    .child(pill_icon(
                         "ov-pill-copy",
-                        "复制",
+                        "copy",
+                        None,
                         Box::new(move |_this, _w, cx| {
                             if !copy_val.is_empty() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_val.clone()));
                             }
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(pill_icon(
                         "ov-pill-clear",
-                        "清空",
+                        "trash",
+                        None,
                         Box::new(|this, _w, cx| {
                             this.store.read(cx).call("app.clearSubtitles", None);
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(pill_icon(
                         "ov-pill-lock",
-                        "穿透",
+                        "lock",
+                        Some("穿透"),
                         Box::new(|this, _w, cx| {
                             this.store.read(cx).call("app.toggleClickThrough", None);
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(sep())
+                    .child(pill_icon(
                         "ov-pill-main",
-                        "设置",
+                        "settings",
+                        None,
                         Box::new(|this, _w, cx| {
                             this.store.read(cx).call("app.showControlCenter", None);
                         }),
                     ))
-                    .child(pill_btn(
+                    .child(pill_icon(
                         "ov-pill-hide",
-                        "隐藏",
+                        "eye_off",
+                        None,
                         Box::new(|this, _w, cx| {
                             this.store.read(cx).call("app.toggleSubtitles", None);
                         }),
@@ -245,7 +268,7 @@ impl Render for SubtitleOverlay {
             .justify_end()
             .items_center()
             .gap_2()
-            .px_4()
+            .px_5()
             .pb_3();
 
         for row in visible_finalized {
@@ -279,8 +302,8 @@ impl Render for SubtitleOverlay {
         if show_status {
             lines_col = lines_col.child(
                 div()
-                    .text_size(px((font_size * 0.7).max(12.0)))
-                    .text_color(rgb(0xc4d1e4))
+                    .text_size(px((font_size * 0.68).max(12.5)))
+                    .text_color(rgba(0xcbd5e1cc))
                     .child(status_text),
             );
         }
@@ -290,13 +313,14 @@ impl Render for SubtitleOverlay {
             .size_full()
             .flex()
             .flex_col()
+            .font_family(ui_font_family())
             .rounded(px(12.0))
             .bg(box_bg)
             .border_1()
             .border_color(if is_transparent {
                 rgba(0x00000000)
             } else {
-                rgba(0xffffff24)
+                rgba(0xffffff22)
             })
             .overflow_hidden()
             .on_hover(cx.listener(|this, hovered: &bool, _w, cx| {

@@ -1,26 +1,29 @@
-//! Focusable pure-GPUI text input supporting typing, cursor movement, clipboard
-//! paste/copy, secret masking, and single-line or multiline editing.
+//! Focusable pure-GPUI text input with a non-shifting 1.5px hairline accent caret,
+//! Ctrl/Cmd+A full-selection highlight, clipboard operations, secret masking with SVG eye
+//! icon, optional leading search icon + clear action, and optional monospace rendering.
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, ClipboardItem, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    Render, SharedString, Window,
+    div, prelude::*, px, App, ClipboardItem, Context, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, Render, SharedString, Window,
 };
 
-use crate::theme::Palette;
+use crate::components::icons::icon;
+use crate::theme::{mono_font_family, Palette};
 
 pub struct TextInput {
     focus_handle: FocusHandle,
     value: String,
     cursor_byte: usize,
+    selected_all: bool,
     placeholder: SharedString,
     secret: bool,
     multiline: bool,
+    monospace: bool,
+    search: bool,
     show_secret: bool,
     on_change: Option<Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>>,
 }
-
-use gpui::App;
 
 impl TextInput {
     pub fn new(
@@ -34,9 +37,12 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             value,
             cursor_byte,
+            selected_all: false,
             placeholder: placeholder.into(),
             secret: false,
             multiline: false,
+            monospace: false,
+            search: false,
             show_secret: false,
             on_change: None,
         }
@@ -52,6 +58,16 @@ impl TextInput {
         self
     }
 
+    pub fn monospace(mut self, mono: bool) -> Self {
+        self.monospace = mono;
+        self
+    }
+
+    pub fn search(mut self, search: bool) -> Self {
+        self.search = search;
+        self
+    }
+
     pub fn on_change(
         mut self,
         cb: impl Fn(&str, &mut Window, &mut App) + Send + Sync + 'static,
@@ -64,6 +80,16 @@ impl TextInput {
         &self.value
     }
 
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.value.is_empty() {
+            self.value.clear();
+            self.cursor_byte = 0;
+            self.selected_all = false;
+            self.emit_change(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Synchronize external value without fighting active user editing.
     pub fn sync_external(&mut self, next: &str, window: &Window, cx: &mut Context<Self>) {
         if self.focus_handle.is_focused(window) {
@@ -72,6 +98,7 @@ impl TextInput {
         if self.value != next {
             self.value = next.to_string();
             self.cursor_byte = self.value.len();
+            self.selected_all = false;
             cx.notify();
         }
     }
@@ -106,6 +133,16 @@ impl TextInput {
             .unwrap_or(self.value.len())
     }
 
+    fn replace_or_insert(&mut self, text: &str) {
+        if self.selected_all {
+            self.value.clear();
+            self.cursor_byte = 0;
+            self.selected_all = false;
+        }
+        self.value.insert_str(self.cursor_byte, text);
+        self.cursor_byte += text.len();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -120,6 +157,7 @@ impl TextInput {
                     if !self.secret && !self.value.is_empty() {
                         cx.write_to_clipboard(ClipboardItem::new_string(self.value.clone()));
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 "x" => {
@@ -128,8 +166,10 @@ impl TextInput {
                     }
                     self.value.clear();
                     self.cursor_byte = 0;
+                    self.selected_all = false;
                     self.emit_change(window, cx);
                     cx.notify();
+                    cx.stop_propagation();
                     return;
                 }
                 "v" => {
@@ -140,17 +180,19 @@ impl TextInput {
                             } else {
                                 text.replace(['\r', '\n'], " ")
                             };
-                            self.value.insert_str(self.cursor_byte, &clean);
-                            self.cursor_byte += clean.len();
+                            self.replace_or_insert(&clean);
                             self.emit_change(window, cx);
                             cx.notify();
                         }
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 "a" => {
+                    self.selected_all = !self.value.is_empty();
                     self.cursor_byte = self.value.len();
                     cx.notify();
+                    cx.stop_propagation();
                     return;
                 }
                 _ => return,
@@ -159,88 +201,143 @@ impl TextInput {
 
         match ks.key.as_str() {
             "backspace" => {
-                if self.cursor_byte > 0 {
+                if self.selected_all {
+                    self.value.clear();
+                    self.cursor_byte = 0;
+                    self.selected_all = false;
+                    self.emit_change(window, cx);
+                    cx.notify();
+                } else if self.cursor_byte > 0 {
                     let prev = self.prev_char_boundary(self.cursor_byte);
                     self.value.drain(prev..self.cursor_byte);
                     self.cursor_byte = prev;
                     self.emit_change(window, cx);
                     cx.notify();
                 }
+                cx.stop_propagation();
             }
             "delete" => {
-                if self.cursor_byte < self.value.len() {
+                if self.selected_all {
+                    self.value.clear();
+                    self.cursor_byte = 0;
+                    self.selected_all = false;
+                    self.emit_change(window, cx);
+                    cx.notify();
+                } else if self.cursor_byte < self.value.len() {
                     let next = self.next_char_boundary(self.cursor_byte);
                     self.value.drain(self.cursor_byte..next);
                     self.emit_change(window, cx);
                     cx.notify();
                 }
+                cx.stop_propagation();
             }
             "left" => {
-                self.cursor_byte = self.prev_char_boundary(self.cursor_byte);
+                if self.selected_all {
+                    self.cursor_byte = 0;
+                    self.selected_all = false;
+                } else {
+                    self.cursor_byte = self.prev_char_boundary(self.cursor_byte);
+                }
                 cx.notify();
+                cx.stop_propagation();
             }
             "right" => {
-                self.cursor_byte = self.next_char_boundary(self.cursor_byte);
+                if self.selected_all {
+                    self.cursor_byte = self.value.len();
+                    self.selected_all = false;
+                } else {
+                    self.cursor_byte = self.next_char_boundary(self.cursor_byte);
+                }
                 cx.notify();
+                cx.stop_propagation();
             }
             "home" => {
                 self.cursor_byte = 0;
+                self.selected_all = false;
                 cx.notify();
+                cx.stop_propagation();
             }
             "end" => {
                 self.cursor_byte = self.value.len();
+                self.selected_all = false;
                 cx.notify();
+                cx.stop_propagation();
+            }
+            "escape" => {
+                if self.selected_all {
+                    self.selected_all = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if self.search && !self.value.is_empty() {
+                    self.clear(window, cx);
+                    cx.stop_propagation();
+                }
             }
             "enter" => {
                 if self.multiline {
-                    self.value.insert(self.cursor_byte, '\n');
-                    self.cursor_byte += 1;
+                    self.replace_or_insert("\n");
                     self.emit_change(window, cx);
                     cx.notify();
+                    cx.stop_propagation();
                 }
             }
             _ => {
                 if let Some(ch) = &ks.key_char {
                     if !ch.is_empty() && !ch.chars().all(char::is_control) {
-                        self.value.insert_str(self.cursor_byte, ch);
-                        self.cursor_byte += ch.len();
+                        self.replace_or_insert(ch);
                         self.emit_change(window, cx);
                         cx.notify();
+                        cx.stop_propagation();
                     }
                 }
             }
         }
     }
 
-    pub fn render_styled(&self, palette: Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_styled(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         let masked = self.secret && !self.show_secret;
-        let display_value = if masked {
-            "•".repeat(self.value.chars().count())
-        } else {
-            self.value.clone()
-        };
         let is_empty = self.value.is_empty();
-        let border_color = if focused {
-            palette.accent
-        } else {
-            palette.border_strong
-        };
+
+        let caret = div()
+            .w(px(1.5))
+            .h(px(15.0))
+            .flex_none()
+            .rounded(px(1.0))
+            .bg(palette.accent);
 
         let mut box_el = div()
             .flex()
             .items_center()
+            .gap_2()
             .w_full()
-            .px_3()
-            .py_2()
+            .px_2p5()
+            .py_1p5()
             .rounded(px(8.0))
             .bg(palette.input_bg)
             .border_1()
-            .border_color(border_color)
+            .border_color(if focused {
+                palette.accent
+            } else {
+                palette.border_strong
+            })
+            .hover(move |s| {
+                if focused {
+                    s
+                } else {
+                    s.border_color(palette.text_subtle)
+                }
+            })
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev, window, cx| {
+                    this.selected_all = false;
                     this.focus_handle.focus(window, cx);
                     cx.notify();
                 }),
@@ -248,65 +345,123 @@ impl TextInput {
             .on_key_down(cx.listener(Self::handle_key_down));
 
         if self.multiline {
-            box_el = box_el.min_h(px(84.0)).items_start();
+            box_el = box_el.min_h(px(88.0)).items_start().py_2();
         } else {
-            box_el = box_el.min_h(px(34.0));
+            box_el = box_el.min_h(px(32.0));
+        }
+
+        if self.search {
+            box_el = box_el.child(icon(
+                "search",
+                14.0,
+                if focused {
+                    palette.accent
+                } else {
+                    palette.text_subtle
+                },
+            ));
+        }
+
+        let mut content_wrap = div()
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .text_size(px(13.0));
+        if self.monospace {
+            content_wrap = content_wrap.font_family(mono_font_family()).text_size(px(12.5));
         }
 
         let content_el = if is_empty {
-            div()
-                .flex_1()
-                .text_sm()
-                .text_color(palette.text_subtle)
-                .child(if focused {
-                    SharedString::from(format!("| {}", self.placeholder))
-                } else {
-                    self.placeholder.clone()
-                })
-        } else if focused && !masked {
+            let mut empty_row = content_wrap.text_color(palette.text_subtle);
+            if focused {
+                empty_row = empty_row.child(caret);
+            }
+            empty_row.child(self.placeholder.clone())
+        } else if focused && self.selected_all {
+            let shown = if masked {
+                "•".repeat(self.value.chars().count())
+            } else {
+                self.value.clone()
+            };
+            content_wrap.child(
+                div()
+                    .px_0p5()
+                    .rounded(px(3.0))
+                    .bg(palette.accent_soft)
+                    .text_color(palette.text)
+                    .child(shown),
+            )
+        } else if focused && !masked && !self.multiline {
             let split = self.cursor_byte.min(self.value.len());
-            let left = &self.value[..split];
-            let right = &self.value[split..];
-            div()
-                .flex_1()
-                .text_sm()
+            let left = self.value[..split].to_string();
+            let right = self.value[split..].to_string();
+            content_wrap
                 .text_color(palette.text)
-                .child(format!("{left}|{right}"))
+                .when(!left.is_empty(), |el| el.child(left))
+                .child(caret)
+                .when(!right.is_empty(), |el| el.child(right))
         } else if focused {
-            div()
-                .flex_1()
-                .text_sm()
+            let shown = if masked {
+                "•".repeat(self.value.chars().count())
+            } else {
+                self.value.clone()
+            };
+            content_wrap
                 .text_color(palette.text)
-                .child(format!("{display_value}|"))
+                .child(shown)
+                .child(caret)
         } else {
-            div()
-                .flex_1()
-                .text_sm()
-                .text_color(palette.text)
-                .child(display_value)
+            let shown = if masked {
+                "•".repeat(self.value.chars().count())
+            } else {
+                self.value.clone()
+            };
+            content_wrap.text_color(palette.text).child(shown)
         };
 
         box_el = box_el.child(content_el);
 
-        if self.secret {
-            let label = if self.show_secret { "隐藏" } else { "显示" };
+        if self.search && !is_empty {
             box_el = box_el.child(
                 div()
-                    .ml_2()
-                    .px_2()
-                    .py_0p5()
+                    .size(px(20.0))
                     .rounded(px(5.0))
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .hover(move |s| s.bg(palette.surface_hover).text_color(palette.text))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(palette.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, window, cx| {
+                            this.clear(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(icon("close", 12.0, palette.text_muted)),
+            );
+        }
+
+        if self.secret {
+            let icon_name = if self.show_secret { "eye_off" } else { "eye" };
+            box_el = box_el.child(
+                div()
+                    .size(px(22.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(palette.surface_hover))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _ev, _window, cx| {
                             this.show_secret = !this.show_secret;
                             cx.notify();
+                            cx.stop_propagation();
                         }),
                     )
-                    .child(label),
+                    .child(icon(icon_name, 14.0, palette.text_muted)),
             );
         }
 

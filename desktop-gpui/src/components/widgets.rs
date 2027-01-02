@@ -1,11 +1,13 @@
-//! Reusable LiveTrans GPUI UI primitives: cards, buttons, toggles, option selectors,
-//! numeric steppers, progress bars, live audio/VAD meter, subtitle entries, and Markdown.
+//! Craft-grade LiveTrans GPUI UI primitives: flat hairline surface groups, segmented controls,
+//! vector-icon buttons, 18-segment broadcast acoustic dB meter, radio list rows, borderless
+//! status dots, broadcast bilingual subtitles, and rich Markdown rendering.
 use gpui::{
     div, prelude::*, px, relative, rgb, rgba, AnyElement, ClickEvent, Div, ElementId, FontWeight,
     SharedString, Window,
 };
 
-use crate::theme::Palette;
+use crate::components::icons::icon;
+use crate::theme::{mono_font_family, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -15,54 +17,182 @@ pub enum ButtonVariant {
     Danger,
 }
 
-pub fn page_heading(
-    title: impl Into<SharedString>,
-    subtitle: Option<&str>,
+/// Compact 1-line page header bar (Forma UI desktop: title + optional right control, zero fluff).
+pub fn page_header(title: impl Into<SharedString>, palette: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .pb_1()
+        .child(
+            div()
+                .text_size(px(19.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.text)
+                .child(title.into()),
+        )
+}
+
+/// Section heading positioned with clear vertical rhythm (more space above than below).
+pub fn section_heading(title: impl Into<SharedString>, palette: Palette) -> Div {
+    div()
+        .pt_2()
+        .pb_1()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.text_muted)
+        .child(title.into())
+}
+
+/// Flat 1px-bordered surface group with concentric 10px corners; separate rows inside with `hairline`.
+pub fn surface_group(palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(10.0))
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .overflow_hidden()
+}
+
+pub fn hairline(palette: Palette) -> Div {
+    div().w_full().h(px(1.0)).bg(palette.hairline)
+}
+
+/// Horizontal setting row inside a `surface_group`: label left, control right.
+pub fn setting_row(
+    label: impl Into<SharedString>,
+    note: Option<&str>,
     palette: Palette,
+    control: impl IntoElement,
 ) -> Div {
-    let mut col = div().flex().flex_col().gap_1().child(
+    let mut left = div().flex_1().min_w(px(0.0)).flex().flex_col().gap_0p5().child(
         div()
-            .text_xl()
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(13.0))
             .text_color(palette.text)
-            .child(title.into()),
+            .child(label.into()),
     );
-    if let Some(sub) = subtitle {
-        if !sub.is_empty() {
+    if let Some(n) = note {
+        if !n.is_empty() {
+            left = left.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(palette.text_subtle)
+                    .child(n.to_string()),
+            );
+        }
+    }
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .min_h(px(44.0))
+        .px_4()
+        .py_2()
+        .child(left)
+        .child(control)
+}
+
+/// Stacked form field row inside a `surface_group` with optional right-aligned format cue & inline error.
+pub fn field_row(
+    label: impl Into<SharedString>,
+    cue: Option<&str>,
+    error: Option<&str>,
+    palette: Palette,
+    control: impl IntoElement,
+) -> Div {
+    let mut header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.text)
+                .child(label.into()),
+        );
+    if let Some(c) = cue {
+        if !c.is_empty() {
+            header = header.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(palette.text_subtle)
+                    .child(c.to_string()),
+            );
+        }
+    }
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .child(header)
+        .child(control);
+    if let Some(err) = error {
+        if !err.is_empty() {
             col = col.child(
                 div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child(sub.to_string()),
+                    .text_size(px(12.0))
+                    .text_color(palette.danger)
+                    .child(err.to_string()),
             );
         }
     }
     col
 }
 
-pub fn card(palette: Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded(px(12.0))
-        .bg(palette.surface)
-        .border_1()
-        .border_color(palette.border)
-}
-
-pub fn section_title(title: impl Into<SharedString>, palette: Palette) -> Div {
-    div()
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.text)
-        .child(title.into())
-}
-
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    disabled: bool,
+    palette: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    button_impl(id, None, Some(label.into()), variant, disabled, palette, on_click)
+}
+
+pub fn button_with_icon(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    label: impl Into<SharedString>,
+    variant: ButtonVariant,
+    disabled: bool,
+    palette: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    button_impl(
+        id,
+        Some(icon_name),
+        Some(label.into()),
+        variant,
+        disabled,
+        palette,
+        on_click,
+    )
+}
+
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    variant: ButtonVariant,
+    disabled: bool,
+    palette: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    button_impl(id, Some(icon_name), None, variant, disabled, palette, on_click)
+}
+
+fn button_impl(
+    id: impl Into<ElementId>,
+    icon_name: Option<&'static str>,
+    label: Option<SharedString>,
     variant: ButtonVariant,
     disabled: bool,
     palette: Palette,
@@ -95,139 +225,118 @@ pub fn button(
         ),
     };
 
+    let icon_only = label.is_none();
     let mut el = div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
-        .px_3()
-        .h(px(32.0))
-        .rounded(px(8.0))
+        .gap_1p5()
+        .h(px(30.0))
+        .rounded(px(7.0))
         .bg(bg)
         .border_1()
         .border_color(border)
-        .text_sm()
+        .text_size(px(13.0))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .child(label.into());
+        .text_color(fg);
+
+    el = if icon_only { el.w(px(30.0)) } else { el.px_3() };
+
+    if let Some(name) = icon_name {
+        el = el.child(icon(name, 14.0, fg));
+    }
+    if let Some(lbl) = label {
+        el = el.child(lbl);
+    }
 
     if disabled {
-        el = el.opacity(0.45);
+        el = el.opacity(0.42);
     } else {
         el = el
-            .hover(move |s| s.bg(hover_bg))
-            .on_click(on_click);
+            .hover(move |s| {
+                if variant == ButtonVariant::Quiet {
+                    s.bg(hover_bg).text_color(palette.text)
+                } else {
+                    s.bg(hover_bg)
+                }
+            })
+            .on_click(move |ev, window, cx| {
+                cx.stop_propagation();
+                on_click(ev, window, cx);
+            });
     }
     el.into_any_element()
 }
 
-pub fn toggle_row(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    hint: Option<&str>,
-    checked: bool,
+/// Recessed flush desktop segmented control for 2–4 mutually exclusive modes.
+pub fn segmented_control(
+    id_prefix: &'static str,
+    options: &[(&str, &str)],
+    selected: &str,
     palette: Palette,
-    on_toggle: impl Fn(bool, &mut Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    let track_bg = if checked {
-        palette.accent
-    } else {
-        palette.surface_hover
-    };
-    let thumb_offset = if checked { px(18.0) } else { px(2.0) };
-
-    let mut text_col = div().flex_1().flex().flex_col().gap_0p5().child(
-        div()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text)
-            .child(label.into()),
-    );
-    if let Some(h) = hint {
-        if !h.is_empty() {
-            text_col = text_col.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child(h.to_string()),
-            );
-        }
-    }
-
-    let next_val = !checked;
-    div()
-        .id(id)
+    on_select: impl Fn(String, &mut Window, &mut gpui::App) + Clone + 'static,
+) -> Div {
+    let mut track = div()
         .flex()
         .items_center()
-        .justify_between()
-        .gap_4()
-        .py_1()
-        .on_click(move |_ev, window, cx| on_toggle(next_val, window, cx))
-        .child(text_col)
-        .child(
+        .gap_0p5()
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .bg(palette.well)
+        .border_1()
+        .border_color(palette.border);
+
+    for (idx, (label, value)) in options.iter().enumerate() {
+        let active = *value == selected;
+        let val_s = (*value).to_string();
+        let cb = on_select.clone();
+        track = track.child(
             div()
+                .id((id_prefix, idx))
+                .px_2p5()
+                .h(px(26.0))
+                .rounded(px(6.0))
                 .flex()
                 .items_center()
-                .w(px(38.0))
-                .h(px(22.0))
-                .rounded(px(11.0))
-                .bg(track_bg)
-                .border_1()
-                .border_color(if checked {
-                    palette.accent
+                .justify_center()
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
                 } else {
-                    palette.border_strong
+                    FontWeight::NORMAL
                 })
-                .child(
-                    div()
-                        .ml(thumb_offset)
-                        .w(px(16.0))
-                        .h(px(16.0))
-                        .rounded(px(8.0))
-                        .bg(rgb(0xffffff)),
-                ),
-        )
-        .into_any_element()
-}
-
-pub fn field_block(
-    label: impl Into<SharedString>,
-    hint: Option<&str>,
-    error: Option<&str>,
-    palette: Palette,
-    control: impl IntoElement,
-) -> Div {
-    let mut col = div().flex().flex_col().gap_1p5().child(
-        div()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.text)
-            .child(label.into()),
-    );
-    col = col.child(control);
-    if let Some(err) = error {
-        if !err.is_empty() {
-            col = col.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.danger)
-                    .child(err.to_string()),
-            );
-        }
-    } else if let Some(h) = hint {
-        if !h.is_empty() {
-            col = col.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child(h.to_string()),
-            );
-        }
+                .bg(if active {
+                    palette.surface
+                } else {
+                    rgba(0x00000000)
+                })
+                .border_1()
+                .border_color(if active {
+                    palette.border_strong
+                } else {
+                    rgba(0x00000000)
+                })
+                .text_color(if active {
+                    palette.text
+                } else {
+                    palette.text_muted
+                })
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.text_color(palette.text)
+                    }
+                })
+                .on_click(move |_ev, window, cx| cb(val_s.clone(), window, cx))
+                .child((*label).to_string()),
+        );
     }
-    col
+    track
 }
 
-/// Compact selectable chip group for choices (replaces HTML `<select>` with instant 1-click access).
+/// Compact selectable choice strip for multi-option lists like languages or presets.
 pub fn option_chips(
     id_prefix: &'static str,
     options: &[(String, String)],
@@ -244,10 +353,12 @@ pub fn option_chips(
             div()
                 .id((id_prefix, idx))
                 .px_2p5()
-                .py_1()
-                .rounded(px(7.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
                 .border_1()
-                .text_xs()
+                .text_size(px(12.5))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -259,7 +370,7 @@ pub fn option_chips(
                     palette.surface_alt
                 })
                 .border_color(if active {
-                    palette.accent
+                    palette.accent_border
                 } else {
                     palette.border
                 })
@@ -272,7 +383,7 @@ pub fn option_chips(
                     if active {
                         s
                     } else {
-                        s.bg(palette.surface_hover)
+                        s.bg(palette.surface_hover).border_color(palette.border_strong)
                     }
                 })
                 .on_click(move |_ev, window, cx| cb(val_clone.clone(), window, cx))
@@ -282,79 +393,164 @@ pub fn option_chips(
     row
 }
 
-pub fn number_stepper(
-    id_prefix: &'static str,
-    label: impl Into<SharedString>,
-    display_value: String,
-    can_dec: bool,
-    can_inc: bool,
-    hint: Option<&str>,
+pub fn toggle_switch(
+    id: impl Into<ElementId>,
+    checked: bool,
     palette: Palette,
-    on_dec: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    on_inc: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> Div {
-    let mut col = div().flex().flex_col().gap_1();
-    let row = div()
+    on_toggle: impl Fn(bool, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let track_bg = if checked { palette.accent } else { palette.well };
+    let thumb_offset = if checked { px(17.0) } else { px(2.0) };
+    let next_val = !checked;
+
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .flex_none()
+        .w(px(36.0))
+        .h(px(20.0))
+        .rounded(px(10.0))
+        .bg(track_bg)
+        .border_1()
+        .border_color(if checked {
+            palette.accent
+        } else {
+            palette.border_strong
+        })
+        .on_click(move |_ev, window, cx| {
+            cx.stop_propagation();
+            on_toggle(next_val, window, cx);
+        })
+        .child(
+            div()
+                .ml(thumb_offset)
+                .size(px(14.0))
+                .rounded(px(7.0))
+                .bg(rgb(0xffffff)),
+        )
+        .into_any_element()
+}
+
+/// Hairline toggle setting row inside a `surface_group`.
+pub fn toggle_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    note: Option<&str>,
+    checked: bool,
+    palette: Palette,
+    on_toggle: impl Fn(bool, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let track_bg = if checked { palette.accent } else { palette.well };
+    let thumb_offset = if checked { px(17.0) } else { px(2.0) };
+    let next_val = !checked;
+
+    let mut left = div().flex_1().min_w(px(0.0)).flex().flex_col().gap_0p5().child(
+        div()
+            .text_size(px(13.0))
+            .text_color(palette.text)
+            .child(label.into()),
+    );
+    if let Some(n) = note {
+        if !n.is_empty() {
+            left = left.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(palette.text_subtle)
+                    .child(n.to_string()),
+            );
+        }
+    }
+
+    div()
+        .id(id)
         .flex()
         .items_center()
         .justify_between()
-        .gap_3()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(palette.text)
-                .child(label.into()),
-        )
+        .gap_4()
+        .min_h(px(44.0))
+        .px_4()
+        .py_2()
+        .hover(move |s| s.bg(palette.surface_alt))
+        .on_click(move |_ev, window, cx| {
+            cx.stop_propagation();
+            on_toggle(next_val, window, cx);
+        })
+        .child(left)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .child(button(
-                    (id_prefix, 0usize),
-                    "−",
-                    ButtonVariant::Secondary,
-                    !can_dec,
-                    palette,
-                    on_dec,
-                ))
+                .flex_none()
+                .w(px(36.0))
+                .h(px(20.0))
+                .rounded(px(10.0))
+                .bg(track_bg)
+                .border_1()
+                .border_color(if checked {
+                    palette.accent
+                } else {
+                    palette.border_strong
+                })
                 .child(
                     div()
-                        .min_w(px(76.0))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(6.0))
-                        .bg(palette.input_bg)
-                        .border_1()
-                        .border_color(palette.border)
-                        .text_sm()
-                        .text_color(palette.text)
-                        .flex()
-                        .justify_center()
-                        .child(display_value),
-                )
-                .child(button(
-                    (id_prefix, 1usize),
-                    "+",
-                    ButtonVariant::Secondary,
-                    !can_inc,
-                    palette,
-                    on_inc,
-                )),
-        );
-    col = col.child(row);
-    if let Some(h) = hint {
-        if !h.is_empty() {
-            col = col.child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child(h.to_string()),
-            );
-        }
+                        .ml(thumb_offset)
+                        .size(px(14.0))
+                        .rounded(px(7.0))
+                        .bg(rgb(0xffffff)),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Borderless semantic status dot + label (Forma UI: replaces repetitive status pills).
+pub fn status_dot(label: impl Into<SharedString>, tone: &str, palette: Palette) -> Div {
+    let (dot, fg) = match tone {
+        "success" => (palette.success, palette.success),
+        "warning" => (palette.warning, palette.warning),
+        "danger" => (palette.danger, palette.danger),
+        "accent" => (palette.accent, palette.accent),
+        _ => (palette.text_subtle, palette.text_muted),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .flex_none()
+        .child(div().size(px(7.0)).rounded(px(4.0)).bg(dot))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(label.into()),
+        )
+}
+
+/// Crisp radio indicator circle for selectable engine/device rows.
+pub fn radio_dot(selected: bool, palette: Palette) -> Div {
+    let mut ring = div()
+        .size(px(15.0))
+        .rounded(px(8.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(if selected {
+            palette.accent
+        } else {
+            palette.border_strong
+        })
+        .bg(if selected {
+            palette.accent
+        } else {
+            rgba(0x00000000)
+        });
+    if selected {
+        ring = ring.child(div().size(px(5.0)).rounded(px(3.0)).bg(rgb(0xffffff)));
     }
-    col
+    ring
 }
 
 pub fn progress_bar(progress: f64, palette: Palette) -> Div {
@@ -365,36 +561,17 @@ pub fn progress_bar(progress: f64, palette: Palette) -> Div {
     };
     div()
         .w_full()
-        .h(px(6.0))
-        .rounded(px(3.0))
-        .bg(palette.surface_alt)
+        .h(px(4.0))
+        .rounded(px(2.0))
+        .bg(palette.well)
         .overflow_hidden()
         .child(
             div()
                 .h_full()
                 .w(relative(pct))
-                .rounded(px(3.0))
+                .rounded(px(2.0))
                 .bg(palette.accent),
         )
-}
-
-pub fn status_badge(label: impl Into<SharedString>, tone: &str, palette: Palette) -> Div {
-    let (bg, fg) = match tone {
-        "success" => (palette.success_soft, palette.success),
-        "warning" => (palette.warning_soft, palette.warning),
-        "danger" => (palette.danger_soft, palette.danger),
-        "accent" => (palette.accent_soft, palette.accent),
-        _ => (palette.surface_alt.into(), palette.text_muted),
-    };
-    div()
-        .px_2()
-        .py_0p5()
-        .rounded(px(999.0))
-        .bg(bg)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .child(label.into())
 }
 
 pub fn notice_banner(
@@ -406,7 +583,7 @@ pub fn notice_banner(
     let (bg, border, fg) = if is_error {
         (palette.danger_soft, palette.danger, palette.danger)
     } else {
-        (palette.accent_soft, palette.accent, palette.text)
+        (palette.accent_soft, palette.accent_border, palette.text)
     };
     let mut row = div()
         .flex()
@@ -419,11 +596,17 @@ pub fn notice_banner(
         .bg(bg)
         .border_1()
         .border_color(border)
-        .child(div().flex_1().text_xs().text_color(fg).child(message.to_string()));
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.5))
+                .text_color(fg)
+                .child(message.to_string()),
+        );
     if let Some(cb) = on_dismiss {
-        row = row.child(button(
+        row = row.child(icon_button(
             "notice-dismiss",
-            "关闭",
+            "close",
             ButtonVariant::Quiet,
             false,
             palette,
@@ -433,51 +616,94 @@ pub fn notice_banner(
     row
 }
 
-pub fn vad_meter(rms_db: f64, in_speech: bool, palette: Palette) -> Div {
-    let pct = (((rms_db + 60.0) / 60.0).clamp(0.0, 1.0)) as f32;
-    let db_text = if rms_db <= -59.5 {
+/// 18-segment broadcast acoustic dB / VAD meter driven by real `audio_level.rms_db`.
+pub fn acoustic_meter(rms_db: f64, in_speech: bool, active: bool, palette: Palette) -> Div {
+    const SEGMENTS: usize = 18;
+    let norm = if active {
+        ((rms_db + 60.0) / 60.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let lit = (norm * SEGMENTS as f64).round() as usize;
+
+    let mut bars = div().flex().items_end().gap(px(2.0)).h(px(16.0));
+    for i in 0..SEGMENTS {
+        let is_lit = i < lit;
+        let seg_h = if i < 6 {
+            10.0
+        } else if i < 12 {
+            13.0
+        } else {
+            16.0
+        };
+        let color = if !is_lit {
+            palette.well
+        } else if i >= 15 {
+            palette.danger
+        } else if i >= 12 {
+            palette.warning
+        } else if in_speech {
+            palette.success
+        } else {
+            palette.accent
+        };
+        bars = bars.child(
+            div()
+                .w(px(3.0))
+                .h(px(seg_h))
+                .rounded(px(1.5))
+                .bg(color),
+        );
+    }
+
+    let db_text = if !active {
+        "-- dB".to_string()
+    } else if rms_db <= -59.5 {
         "-60 dB".to_string()
     } else {
         format!("{:.0} dB", rms_db)
     };
-    let bar_color = if in_speech {
-        palette.success
-    } else {
-        palette.accent
-    };
+
     div()
         .flex()
         .items_center()
-        .gap_2()
+        .gap_2p5()
+        .px_2p5()
+        .h(px(28.0))
+        .rounded(px(7.0))
+        .bg(palette.surface_alt)
+        .border_1()
+        .border_color(palette.border)
         .child(
             div()
-                .w(px(8.0))
-                .h(px(8.0))
-                .rounded(px(4.0))
-                .bg(if in_speech {
+                .size(px(6.0))
+                .rounded(px(3.0))
+                .bg(if !active {
+                    palette.text_subtle
+                } else if in_speech {
                     palette.success
                 } else {
-                    palette.text_subtle
+                    palette.accent
                 }),
         )
+        .child(bars)
         .child(
             div()
-                .w(px(96.0))
-                .h(px(6.0))
-                .rounded(px(3.0))
-                .bg(palette.surface_alt)
-                .overflow_hidden()
-                .child(div().h_full().w(relative(pct)).bg(bar_color)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(palette.text_muted)
+                .min_w(px(42.0))
+                .flex()
+                .justify_end()
+                .font_family(mono_font_family())
+                .text_size(px(11.5))
+                .text_color(if active {
+                    palette.text_muted
+                } else {
+                    palette.text_subtle
+                })
                 .child(db_text),
         )
 }
 
-/// Renders one bilingual subtitle entry (finalized or live draft with committed/unstable split).
+/// Broadcast bilingual subtitle entry (supports committed/unstable draft split & streaming cursor).
 pub fn subtitle_entry(
     original: &str,
     translation: &str,
@@ -495,10 +721,10 @@ pub fn subtitle_entry(
         col = col.items_center();
     }
 
-    let orig_size = (font_size * 0.72).max(11.0);
+    let orig_size = (font_size * 0.72).max(11.5);
     let primary_fg = if on_dark { rgb(0xf8fafc) } else { palette.text };
     let secondary_fg = if on_dark {
-        rgba(0xdbe4f0cc)
+        rgba(0xd6e0eecc)
     } else {
         palette.text_muted
     };
@@ -535,14 +761,27 @@ pub fn subtitle_entry(
     }
 
     if has_trans {
-        let suffix = if streaming { " ▍" } else { "" };
-        col = col.child(
-            div()
-                .text_size(px(font_size))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if draft { secondary_fg } else { primary_fg })
-                .child(format!("{translation}{suffix}")),
-        );
+        let mut line = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(font_size))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if draft { secondary_fg } else { primary_fg })
+            .child(translation.to_string());
+        if centered {
+            line = line.justify_center();
+        }
+        if streaming {
+            line = line.child(
+                div()
+                    .w(px(2.0))
+                    .h(px((font_size * 0.85).max(12.0)))
+                    .rounded(px(1.0))
+                    .bg(palette.accent),
+            );
+        }
+        col = col.child(line);
     } else if !show_original && !original.trim().is_empty() {
         col = col.child(
             div()
@@ -553,25 +792,86 @@ pub fn subtitle_entry(
     }
 
     if draft {
-        col = col.opacity(0.84);
+        col = col.opacity(0.82);
     }
     col
 }
 
-/// Lightweight native Markdown block renderer for AI meeting summaries (headings, bullets, body).
+/// Render inline `**bold**` segments cleanly without leaving raw markdown syntax.
+fn inline_md_line(text: &str, palette: Palette) -> Div {
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .text_size(px(13.5))
+        .line_height(px(21.0))
+        .text_color(palette.text);
+    for (idx, seg) in text.split("**").enumerate() {
+        if seg.is_empty() {
+            continue;
+        }
+        if idx % 2 == 1 {
+            row = row.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text)
+                    .child(seg.to_string()),
+            );
+        } else {
+            row = row.child(seg.to_string());
+        }
+    }
+    row
+}
+
+/// Structured Markdown document renderer for AI meeting summaries.
 pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
     let mut col = div().flex().flex_col().gap_1p5();
+    let mut in_code = false;
+    let mut code_buf: Vec<String> = Vec::new();
+
     for raw_line in markdown.lines() {
         let line = raw_line.trim_end();
+        if line.trim_start().starts_with("```") {
+            if in_code {
+                col = col.child(
+                    div()
+                        .my_1()
+                        .p_3()
+                        .rounded(px(7.0))
+                        .bg(palette.well)
+                        .border_1()
+                        .border_color(palette.border)
+                        .font_family(mono_font_family())
+                        .text_size(px(12.0))
+                        .text_color(palette.text)
+                        .child(code_buf.join("\n")),
+                );
+                code_buf.clear();
+                in_code = false;
+            } else {
+                in_code = true;
+            }
+            continue;
+        }
+        if in_code {
+            code_buf.push(line.to_string());
+            continue;
+        }
         if line.trim().is_empty() {
             col = col.child(div().h(px(4.0)));
+            continue;
+        }
+        if line.trim() == "---" || line.trim() == "***" {
+            col = col.child(div().my_1p5().child(hairline(palette)));
             continue;
         }
         if let Some(h1) = line.strip_prefix("# ") {
             col = col.child(
                 div()
                     .pt_2()
-                    .text_base()
+                    .pb_0p5()
+                    .text_size(px(16.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(palette.text)
                     .child(h1.to_string()),
@@ -579,8 +879,9 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
         } else if let Some(h2) = line.strip_prefix("## ") {
             col = col.child(
                 div()
-                    .pt_1p5()
-                    .text_sm()
+                    .pt_2p5()
+                    .pb_0p5()
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.accent)
                     .child(h2.to_string()),
@@ -588,11 +889,22 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
         } else if let Some(h3) = line.strip_prefix("### ") {
             col = col.child(
                 div()
-                    .pt_1()
-                    .text_sm()
+                    .pt_1p5()
+                    .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text)
                     .child(h3.to_string()),
+            );
+        } else if let Some(quote) = line.trim_start().strip_prefix("> ") {
+            col = col.child(
+                div()
+                    .pl_3()
+                    .py_1()
+                    .border_l_2()
+                    .border_color(palette.border_strong)
+                    .text_size(px(13.0))
+                    .text_color(palette.text_muted)
+                    .child(quote.replace("**", "")),
             );
         } else if let Some(bullet) = line
             .trim_start()
@@ -602,20 +914,21 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
             col = col.child(
                 div()
                     .flex()
+                    .items_start()
                     .gap_2()
-                    .pl_2()
-                    .text_sm()
-                    .text_color(palette.text)
-                    .child(div().text_color(palette.accent).child("•"))
-                    .child(div().flex_1().child(bullet.replace("**", ""))),
+                    .pl_1()
+                    .child(
+                        div()
+                            .pt(px(8.0))
+                            .size(px(4.5))
+                            .rounded(px(2.5))
+                            .flex_none()
+                            .bg(palette.accent),
+                    )
+                    .child(div().flex_1().min_w(px(0.0)).child(inline_md_line(bullet, palette))),
             );
         } else {
-            col = col.child(
-                div()
-                    .text_sm()
-                    .text_color(palette.text)
-                    .child(line.replace("**", "")),
-            );
+            col = col.child(inline_md_line(line, palette));
         }
     }
     col
