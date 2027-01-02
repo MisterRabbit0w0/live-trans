@@ -9,9 +9,11 @@ from urllib.parse import urlsplit
 
 from ..config import AppConfig
 from ..languages import TARGET_LANGUAGES
-from ..worker.models import is_sensevoice
 
 _ACCENT = re.compile(r"#[0-9a-fA-F]{6}")
+_TRANSLATE_STYLES = ("live", "meeting", "literal")
+_TRANSLATE_BACKENDS = ("openai", "local", "hybrid")
+_TRANSLATE_LOCAL_DEVICES = ("auto", "cpu", "cuda")
 
 
 def validate_config(cfg: AppConfig) -> dict[str, str]:
@@ -24,8 +26,14 @@ def validate_config(cfg: AppConfig) -> dict[str, str]:
     def endpoint(key, value):
         try:
             url = urlsplit(value)
-            valid = url.scheme in ("http", "https") and bool(url.hostname) and bool(url.port or 1)
-            valid = valid and not url.username and not url.password
+            port = url.port
+            valid = (
+                url.scheme in ("http", "https")
+                and bool(url.hostname)
+                and (port is None or port > 0)
+                and not url.username
+                and not url.password
+            )
         except ValueError:
             valid = False
         if not valid:
@@ -43,7 +51,7 @@ def validate_config(cfg: AppConfig) -> dict[str, str]:
         if cfg.asr.device not in ("auto", "cuda", "mps", "cpu"):
             errors["asr.device"] = "请选择计算设备"
         if cfg.asr.runtime.strip():
-            from ..worker.client import resolve_interpreter
+            from ..stt import resolve_interpreter
 
             try:
                 resolve_interpreter(cfg.asr.runtime.strip())
@@ -51,10 +59,20 @@ def validate_config(cfg: AppConfig) -> dict[str, str]:
                 errors["asr.runtime"] = "找不到该 Python 环境，请填写环境目录或解释器路径"
     else:
         errors["asr.backend"] = "请选择识别方式"
+    translate_backend = getattr(cfg.translate, "backend", "openai")
+    if translate_backend not in _TRANSLATE_BACKENDS:
+        errors["translate.backend"] = "请选择有效的翻译方式"
+    if getattr(cfg.translate, "local_device", "auto") not in _TRANSLATE_LOCAL_DEVICES:
+        errors["translate.local_device"] = "请选择计算设备"
     if getattr(cfg.translate, "enabled", True):
-        endpoint("translate.base_url", cfg.translate.base_url)
-        required("translate.model", cfg.translate.model)
+        if translate_backend in ("openai", "hybrid"):
+            endpoint("translate.base_url", cfg.translate.base_url)
+            required("translate.model", cfg.translate.model)
+        if translate_backend in ("local", "hybrid"):
+            required("translate.local_model", getattr(cfg.translate, "local_model", "auto"))
         required("translate.target_language", cfg.translate.target_language)
+    if getattr(cfg.translate, "style", "live") not in _TRANSLATE_STYLES:
+        errors["translate.style"] = "请选择有效的翻译风格"
     for key, value, low, high in (
         ("vad_silence_ms", cfg.vad_silence_ms, 250, 1000),
         ("vad_max_segment_s", cfg.vad_max_segment_s, 1, 30),
@@ -64,6 +82,7 @@ def validate_config(cfg: AppConfig) -> dict[str, str]:
         ("subtitle.max_lines", cfg.subtitle.max_lines, 1, 10),
         ("subtitle.opacity", cfg.subtitle.opacity, 0, 1),
         ("subtitle.width", cfg.subtitle.width, 300, 2400),
+        ("record.summary_max_chars", cfg.record.summary_max_chars, 1000, 2_000_000),
     ):
         if not low <= value <= high:
             errors[key] = f"请输入 {low}–{high} 之间的数值"
@@ -79,13 +98,24 @@ def validate_config(cfg: AppConfig) -> dict[str, str]:
 def engine_config(cfg: AppConfig) -> dict:
     """Active engine inputs, grouped by the part of a running session they rebuild.
 
-    Only ``transcribe`` changes restart the session; the rest apply in place.
+    Only ``transcribe`` changes restart the session; ``vad``, ``translate``, and
+    ``record`` apply in place via ``reconfigure()``.
     """
     data = asdict(cfg)
     data.pop("subtitle")
     data.pop("ui")
     translate = data.pop("translate")
     record = data.pop("record")
+    vad = {
+        key: data.pop(key)
+        for key in (
+            "vad_silence_ms",
+            "vad_max_segment_s",
+            "vad_min_speech_ms",
+            "vad_threshold",
+            "audio_gain_enabled",
+        )
+    }
     if cfg.audio_source_mode == "system":
         data.pop("audio_process_name")
     else:
@@ -93,12 +123,18 @@ def engine_config(cfg: AppConfig) -> dict:
     if cfg.asr.backend == "local":
         for key in ("cloud_base_url", "cloud_api_key", "cloud_model"):
             data["asr"].pop(key, None)
-        if is_sensevoice(cfg.asr.model):
-            data["asr"].pop("hotwords", None)
+        vad["live_draft"] = data["asr"].pop("live_draft")
     else:
         for key in ("model", "device", "runtime", "live_draft"):
             data["asr"].pop(key, None)
-    return {"transcribe": data, "translate": translate, "record": record}
+    translate_backend = getattr(cfg.translate, "backend", "openai")
+    if translate_backend == "openai":
+        for key in ("local_model", "local_device", "draft_translate"):
+            translate.pop(key, None)
+    elif translate_backend == "local":
+        for key in ("base_url", "api_key", "model"):
+            translate.pop(key, None)
+    return {"transcribe": data, "vad": vad, "translate": translate, "record": record}
 
 
 class SettingsStore:
@@ -146,22 +182,48 @@ class SettingsStore:
         key = parts[-1]
         if key not in obj or isinstance(obj[key], dict):
             return
+        target_type = type(obj[key])
         try:
-            if type(obj[key]) in (int, float):
-                number = float(value)
-                if not isfinite(number) or (type(obj[key]) is int and not number.is_integer()):
+            if target_type is bool:
+                if isinstance(value, bool):
+                    parsed = value
+                elif isinstance(value, str) and value.strip().lower() in ("true", "false"):
+                    parsed = value.strip().lower() == "true"
+                else:
                     raise ValueError
-            value = type(obj[key])(value)
+            elif target_type is int:
+                if isinstance(value, bool):
+                    raise ValueError
+                number = float(value)
+                if not isfinite(number) or not number.is_integer():
+                    raise ValueError
+                parsed = int(number)
+            elif target_type is float:
+                if isinstance(value, bool):
+                    raise ValueError
+                number = float(value)
+                if not isfinite(number):
+                    raise ValueError
+                parsed = number
+            elif target_type is str:
+                parsed = "" if value is None else str(value)
+            else:
+                parsed = target_type(value)
         except (TypeError, ValueError, OverflowError):
-            message = "请输入整数" if type(obj[key]) is int else "请输入有效数值"
+            if target_type is int:
+                message = "请输入整数"
+            elif target_type is bool:
+                message = "请输入有效的开关值"
+            else:
+                message = "请输入有效数值"
             self._input_errors[path] = self._errors[path] = message
             self.on_change()
             return
         had_error = path in self._errors
         self._input_errors.pop(path, None)
         self._errors.pop(path, None)
-        if obj[key] != value or had_error:
-            obj[key] = value
+        if obj[key] != parsed or had_error:
+            obj[key] = parsed
             self.on_change()
 
     def discard(self):
@@ -204,6 +266,24 @@ class SettingsStore:
         self.on_change()
         return previous_saved
 
+    def sync_translation(self, enabled: bool) -> bool:
+        previous_saved = bool(self._saved["translate"].get("enabled", True))
+        self._saved["translate"]["enabled"] = enabled
+        self._draft["translate"]["enabled"] = enabled
+        self._input_errors.pop("translate.enabled", None)
+        self._errors.pop("translate.enabled", None)
+        self.on_change()
+        return previous_saved
+
+    def sync_record(self, enabled: bool) -> bool:
+        previous_saved = bool(self._saved["record"].get("enabled", False))
+        self._saved["record"]["enabled"] = enabled
+        self._draft["record"]["enabled"] = enabled
+        self._input_errors.pop("record.enabled", None)
+        self._errors.pop("record.enabled", None)
+        self.on_change()
+        return previous_saved
+
     def restore_font_snapshot(self, size: int):
         """Restore the persisted font snapshot after a failed direct save."""
         self._saved["subtitle"]["font_size"] = size
@@ -212,4 +292,14 @@ class SettingsStore:
     def restore_click_through_snapshot(self, enabled: bool):
         """Restore the persisted click-through snapshot after a failed direct save."""
         self._saved["subtitle"]["click_through"] = enabled
+        self.on_change()
+
+    def restore_translation_snapshot(self, enabled: bool):
+        """Restore the persisted translation toggle after a failed direct save."""
+        self._saved["translate"]["enabled"] = enabled
+        self.on_change()
+
+    def restore_record_snapshot(self, enabled: bool):
+        """Restore the persisted record toggle after a failed direct save."""
+        self._saved["record"]["enabled"] = enabled
         self.on_change()

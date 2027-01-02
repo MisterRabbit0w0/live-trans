@@ -14,11 +14,13 @@ import logging
 import os
 import sys
 import threading
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from ..config import AppConfig, config_dir
 from .controller import AppController
 from .loop import Loop
+from .records import UserError
 from .runtime import RuntimeCoordinator
 
 log = logging.getLogger(__name__)
@@ -38,7 +40,12 @@ def setup_logging():
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
         handlers=[
             logging.StreamHandler(),
-            logging.FileHandler(config_dir() / "livetrans.log", encoding="utf-8"),
+            RotatingFileHandler(
+                config_dir() / "livetrans.log",
+                maxBytes=5 * 1024 * 1024,
+                backupCount=2,
+                encoding="utf-8",
+            ),
         ],
     )
 
@@ -65,6 +72,9 @@ class Server:
         self._methods = {
             "app.snapshot": self._snapshot,
             "app.startup": app.startup,
+            "app.showControlCenter": app.showControlCenter,
+            "app.copyText": app.copyText,
+            "app.clearSubtitles": app.clearSubtitles,
             "app.start": app.start,
             "app.togglePause": app.togglePause,
             "app.stop": app.stop,
@@ -88,6 +98,11 @@ class Server:
             "models.remove": app.models.remove,
             "models.cancel": app.models.cancel,
             "models.openDirectory": app.models.openDirectory,
+            "translate.models.refresh": app.translate_models.refresh,
+            "translate.models.download": app.translate_models.download,
+            "translate.models.remove": app.translate_models.remove,
+            "translate.models.cancel": app.translate_models.cancel,
+            "translate.models.openDirectory": app.translate_models.openDirectory,
             "records.list": app.records.list_records,
             "records.get": app.records.get_record,
             "records.delete": app.records.delete_record,
@@ -95,6 +110,20 @@ class Server:
             "records.summary": app.records.summary_status,
             "records.summary.cancel": app.records.summary_cancel,
             "records.export": app.records.export_record,
+        }
+        self._async_methods = {
+            "translate.test": (
+                "testTranslation",
+                lambda **kw: self.controller.resolveTranslateProbeParams(**kw),
+            ),
+            "translate.models": (
+                "listTranslateModels",
+                lambda **kw: {
+                    k: v
+                    for k, v in self.controller.resolveTranslateProbeParams(**kw).items()
+                    if k in ("base_url", "api_key")
+                },
+            ),
         }
 
     # ----- transport -----------------------------------------------------
@@ -117,8 +146,13 @@ class Server:
     def _send(self, message: dict):
         line = json.dumps(message, ensure_ascii=False) + "\n"
         with self._write_lock:
-            self._writer.write(line)
-            self._writer.flush()
+            try:
+                self._writer.write(line)
+                self._writer.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                if not self._closed:
+                    log.info("协议输出流已断开，准备退出核心服务")
+                    self._loop.post(self._eof)
 
     def _respond(self, request_id, result=None, error=None):
         message = {"jsonrpc": "2.0", "id": request_id}
@@ -143,8 +177,10 @@ class Server:
                 self._respond(request_id,
                               error={"code": INVALID_REQUEST, "message": "Invalid request"})
             return
-        method = self._methods.get(request["method"])
-        if method is None:
+        method_name = request["method"]
+        method = self._methods.get(method_name)
+        async_spec = self._async_methods.get(method_name)
+        if method is None and async_spec is None:
             if has_id:
                 self._respond(request_id,
                               error={"code": METHOD_NOT_FOUND, "message": "Method not found"})
@@ -158,6 +194,33 @@ class Server:
                               error={"code": INVALID_PARAMS,
                                      "message": "Params must be an object"})
             return
+        if async_spec is not None:
+            attr_name, resolver = async_spec
+            fn = getattr(self.controller, attr_name)
+            try:
+                inspect.signature(fn).bind(**params)
+            except TypeError:
+                if has_id:
+                    self._respond(request_id,
+                                  error={"code": INVALID_PARAMS, "message": "Invalid params"})
+                return
+            resolved = resolver(**params)
+
+            def run_async(target=fn, kwargs=resolved, req_id=request_id,
+                          send_reply=has_id, name=method_name):
+                try:
+                    result = target(**kwargs)
+                except Exception as error:
+                    log.exception("异步方法 %s 执行失败", name)
+                    err = {"code": INTERNAL_ERROR, "message": type(error).__name__}
+                    self._loop.post(self._finish_async, req_id, send_reply, None, err)
+                else:
+                    self._loop.post(self._finish_async, req_id, send_reply, result, None)
+
+            threading.Thread(
+                target=run_async, name=f"livetrans-rpc-{method_name}", daemon=True
+            ).start()
+            return
         try:
             inspect.signature(method).bind(**params)
         except TypeError:
@@ -167,8 +230,22 @@ class Server:
             return
         try:
             result = method(**params)
+        except UserError as error:
+            if has_id:
+                self._respond(request_id,
+                              error={"code": INTERNAL_ERROR, "message": str(error)})
+        except ValueError as error:
+            if method_name.startswith("records."):
+                if has_id:
+                    self._respond(request_id,
+                                  error={"code": INTERNAL_ERROR, "message": str(error)})
+            else:
+                log.exception("方法 %s 执行失败", method_name)
+                if has_id:
+                    self._respond(request_id,
+                                  error={"code": INTERNAL_ERROR, "message": type(error).__name__})
         except Exception as error:
-            log.exception("方法 %s 执行失败", request["method"])
+            log.exception("方法 %s 执行失败", method_name)
             if has_id:
                 self._respond(request_id,
                               error={"code": INTERNAL_ERROR, "message": type(error).__name__})
@@ -178,10 +255,16 @@ class Server:
         if self._closed:
             self._loop.stop()
 
+    def _finish_async(self, request_id, has_id, result, error):
+        if self._closed or not has_id:
+            return
+        self._respond(request_id, result=result, error=error)
+
     def _state_params(self):
         return {"app": self.controller.snapshot(),
                 "settings": self.controller.settings.snapshot(),
-                "models": self.controller.models.snapshot()}
+                "models": self.controller.models.snapshot(),
+                "translateModels": self.controller.translate_models.snapshot()}
 
     def _snapshot(self):
         return {"state": self._state_params(),

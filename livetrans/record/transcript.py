@@ -122,12 +122,15 @@ class Recorder:
             raise
 
 
-def parse_transcript(text: str) -> dict:
+def parse_transcript(text: str | bytes) -> dict:
     """Merge transcript content into ``{"meta", "entries", "marks"}`` ordered by ``seq``.
 
     Entries whose translation never arrived have ``translation`` set to ``""``.
-    An unreadable trailing line (for example after a crash) is skipped.
+    An unreadable trailing line (for example after a crash or mid-character
+    UTF-8 truncation) is skipped.
     """
+    if isinstance(text, (bytes, bytearray)):
+        text = bytes(text).decode("utf-8", errors="replace")
     meta, entries, translations, marks = {}, {}, {}, []
     for line in text.splitlines():
         try:
@@ -156,4 +159,4 @@ def parse_transcript(text: str) -> dict:
 
 def load_transcript(path: Path) -> dict:
     """Read a transcript file and merge it via :func:`parse_transcript`."""
-    return parse_transcript(path.read_text(encoding="utf-8"))
+    return parse_transcript(path.read_bytes())

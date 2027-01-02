@@ -87,7 +87,7 @@ class ProtocolTest(unittest.TestCase):
             def transcribe(self, audio, language):
                 return language, str(len(audio))
 
-        with self.assertLogs("livetrans.worker", "ERROR"):
+        with self.assertLogs("livetrans_stt.worker", "ERROR"):
             self.assertEqual(serve(requests, replies, lambda *a: Engine()), 0)
         replies.seek(0)
         headers = [read_frame(replies)[0] for _ in range(4)]
@@ -124,12 +124,12 @@ class WorkerProcessTest(unittest.TestCase):
         engine = LocalWhisper("tiny", "cpu", worker_factory=self.factory)
         try:
             first = engine._worker.info["pid"]
-            with self.assertLogs("livetrans.asr.whisper_local", "WARNING"), \
+            with self.assertLogs("livetrans_stt.worker.proxy", "WARNING"), \
                     self.assertRaises(WorkerError) as caught:
                 engine.transcribe(np.zeros(3, np.float32))
             self.assertEqual(caught.exception.kind, "WorkerExited")
             # Every restart loaded the model that actually ran, then kept serving.
-            with self.assertLogs("livetrans.asr.whisper_local", "WARNING"):
+            with self.assertLogs("livetrans_stt.worker.proxy", "WARNING"):
                 self.assertEqual(engine.transcribe(np.zeros(4, np.float32)).text, "4 samples")
             self.assertNotEqual(engine._worker.info["pid"], first)
         finally:

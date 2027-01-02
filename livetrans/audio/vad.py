@@ -20,6 +20,8 @@ MODEL_PATH = Path(__file__).resolve().parent.parent / "assets" / "silero_vad.onn
 class _SileroOnnx:
     def __init__(self):
         opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
         opts.log_severity_level = 3
         self._sess = ort.InferenceSession(
             str(MODEL_PATH), opts, providers=["CPUExecutionProvider"]
@@ -78,10 +80,11 @@ class VadSegmenter:
         self._max_frames = max(1, int(max_segment_s * SAMPLE_RATE / FRAME_SIZE))
         self._min_speech_frames = max(1, int(min_speech_ms * SAMPLE_RATE / 1000 / FRAME_SIZE))
         self._start_th = float(start_threshold)
+        self._custom_end_th = end_threshold is not None
         self._end_th = (
             float(end_threshold)
             if end_threshold is not None
-            else max(0.12, self._start_th * 0.65)
+            else max(0.03, self._start_th * 0.65)
         )
         self._pre_roll_frames = max(1, int(pre_roll_ms * SAMPLE_RATE / 1000 / FRAME_SIZE))
         self._long_frames = max(1, int(long_segment_s * SAMPLE_RATE / FRAME_SIZE))
@@ -89,29 +92,84 @@ class VadSegmenter:
         self._draft_interval_frames = max(
             1, int(draft_interval_ms * SAMPLE_RATE / 1000 / FRAME_SIZE)
         )
+        self._draft_min_ms = draft_min_ms
         self._draft_min_frames = max(
             self._min_speech_frames, int(draft_min_ms * SAMPLE_RATE / 1000 / FRAME_SIZE)
         )
 
         self._residual = np.empty(0, dtype=np.float32)
         self._pre_roll: list[np.ndarray] = []
+        self._pre_roll_probs: list[float] = []
         self._segment: list[np.ndarray] = []
         self._probs: list[float] = []
         self._speech_frames = 0
         self._silence_run = 0
         self._frames_since_draft = 0
         self._in_speech = False
+        self._last_prob = 0.0
+
+    @property
+    def in_speech(self) -> bool:
+        return self._in_speech
+
+    @property
+    def last_prob(self) -> float:
+        return self._last_prob
+
+    def reconfigure(
+        self,
+        *,
+        silence_ms: int | None = None,
+        max_segment_s: float | None = None,
+        min_speech_ms: int | None = None,
+        threshold: float | None = None,
+        end_threshold: float | None = None,
+        draft_interval_ms: int | None = None,
+        draft_min_ms: int | None = None,
+    ) -> None:
+        """Hot-update VAD thresholds and timing without dropping the ONNX session."""
+        if silence_ms is not None:
+            self._silence_frames = max(1, int(silence_ms * SAMPLE_RATE / 1000 / FRAME_SIZE))
+        if max_segment_s is not None:
+            self._max_frames = max(1, int(max_segment_s * SAMPLE_RATE / FRAME_SIZE))
+        if min_speech_ms is not None:
+            self._min_speech_frames = max(
+                1, int(min_speech_ms * SAMPLE_RATE / 1000 / FRAME_SIZE)
+            )
+            self._draft_min_frames = max(
+                self._min_speech_frames,
+                int(self._draft_min_ms * SAMPLE_RATE / 1000 / FRAME_SIZE),
+            )
+        if draft_interval_ms is not None:
+            self._draft_interval_frames = max(
+                1, int(draft_interval_ms * SAMPLE_RATE / 1000 / FRAME_SIZE)
+            )
+        if draft_min_ms is not None:
+            self._draft_min_ms = int(draft_min_ms)
+            self._draft_min_frames = max(
+                self._min_speech_frames,
+                int(self._draft_min_ms * SAMPLE_RATE / 1000 / FRAME_SIZE),
+            )
+        if threshold is not None:
+            self._start_th = float(threshold)
+            if end_threshold is None and not self._custom_end_th:
+                self._end_th = max(0.03, self._start_th * 0.65)
+        if end_threshold is not None:
+            self._custom_end_th = True
+            self._end_th = float(end_threshold)
 
     def reset(self) -> None:
         self._model.reset()
         self._residual = np.empty(0, dtype=np.float32)
         self._pre_roll.clear()
+        self._pre_roll_probs.clear()
         self._segment.clear()
         self._probs.clear()
         self._speech_frames = 0
         self._silence_run = 0
         self._frames_since_draft = 0
         self._in_speech = False
+        self._last_prob = 0.0
 
     def feed(self, chunk: np.ndarray) -> None:
         data = np.concatenate([self._residual, chunk]) if len(self._residual) else chunk
@@ -129,17 +187,23 @@ class VadSegmenter:
             self._emit(trim_tail=True)
         self._residual = np.empty(0, dtype=np.float32)
         self._pre_roll.clear()
+        self._pre_roll_probs.clear()
 
     def _process_frame(self, frame: np.ndarray) -> None:
         p = self._model.prob(frame)
+        self._last_prob = p
         if not self._in_speech:
             self._pre_roll.append(frame)
+            self._pre_roll_probs.append(p)
             if len(self._pre_roll) > self._pre_roll_frames:
                 self._pre_roll.pop(0)
+                self._pre_roll_probs.pop(0)
             if p >= self._start_th:
                 self._in_speech = True
                 self._segment = list(self._pre_roll)
+                self._probs = list(self._pre_roll_probs)
                 self._pre_roll = []
+                self._pre_roll_probs = []
                 self._speech_frames = 1
                 self._silence_run = 0
                 self._frames_since_draft = 0
@@ -163,15 +227,29 @@ class VadSegmenter:
             self._emit(trim_tail=True)
         elif len(self._segment) >= self._max_frames:
             self._soft_split()
-        elif (
-            self._on_draft is not None
-            and self._silence_run == 0
-            and self._speech_frames >= self._min_speech_frames
+        elif self._on_draft is not None and (
+            self._speech_frames >= self._min_speech_frames
             and len(self._segment) >= self._draft_min_frames
-            and self._frames_since_draft >= self._draft_interval_frames
         ):
-            self._frames_since_draft = 0
-            self._on_draft(np.concatenate(self._segment))
+            # Trigger one pre-endpoint speculative draft after ~96ms of trailing
+            # silence so STT + local MT finish inside the remaining VAD silence wait
+            # using the exact same trimmed speech prefix that _emit() will output.
+            pre_endpoint_due = (
+                self._silence_run == 3
+                and required > 3
+                and self._frames_since_draft >= max(2, self._draft_interval_frames // 2)
+            )
+            periodic_due = (
+                self._silence_run == 0
+                and self._frames_since_draft >= self._draft_interval_frames
+            )
+            if periodic_due:
+                self._frames_since_draft = 0
+                self._on_draft(np.concatenate(self._segment))
+            elif pre_endpoint_due:
+                self._frames_since_draft = 0
+                keep = max(len(self._segment) - self._silence_run + 2, 1)
+                self._on_draft(np.concatenate(self._segment[:keep]))
 
     def _emit(self, trim_tail: bool) -> None:
         seg = self._segment
@@ -190,10 +268,13 @@ class VadSegmenter:
 
     def _soft_split(self) -> None:
         """到达最大句长：在回看窗口内语音概率最低处切开，剩余继续累积。"""
-        lookback = min(self._lookback_frames, len(self._segment) // 2)
+        if len(self._segment) <= 1:
+            self._emit(trim_tail=False)
+            return
+        lookback = max(1, min(self._lookback_frames, len(self._segment) // 2))
         window = self._probs[-lookback:]
         cut = len(self._segment) - lookback + int(np.argmin(window))
-        cut = max(cut, 1)
+        cut = max(1, min(cut, len(self._segment) - 1))
         head = self._segment[:cut]
         self._segment = self._segment[cut:]
         self._probs = self._probs[cut:]
@@ -207,15 +288,21 @@ class VadSegmenter:
                 break
         if head:
             self._on_segment(np.concatenate(head))
+
+
 class ConservativeAGC:
     """保守型流式自适应音频增益控制器。
 
-    设计原则（四大安全防线）：
+    设计原则：
     1. 底噪门限冻结：低于 noise_gate_rms (-60 dBFS) 时增益不放大并缓慢归一，绝不放大底噪。
-    2. 快降慢升（Fast attack, smooth decay）：大音量极速压低（Attack = 0.8），
-       小音量平缓抬升（Decay = 0.05）。
-    4. 软限幅硬顶保护：最终信号软限制，保证采样在 [-0.98, +0.98] 之内，杜绝溢出爆音。
+    2. 快降慢升（Fast attack, smooth decay）：按块时长以 100ms 为基准时间归一化，
+       使 10ms Process Loopback 与 100ms Loopback 拥有一致的增益响应。
+    3. 平滑软拐点限幅：超过 0.85 使用 tanh 软限幅，输出严格位于 [-0.98, +0.98]，杜绝硬削顶。
     """
+
+    _REF_WINDOW_S = 0.1
+    _KNEE = 0.85
+    _CEILING = float(np.nextafter(np.float32(0.98), np.float32(0.0)))
 
     def __init__(
         self,
@@ -235,29 +322,53 @@ class ConservativeAGC:
     def reset(self) -> None:
         self.current_gain = 1.0
 
+    @classmethod
+    def _smooth_alpha(cls, rate: float, dt: float) -> float:
+        clamped = max(0.0, min(1.0, float(rate)))
+        if clamped >= 1.0:
+            return 1.0
+        return 1.0 - (1.0 - clamped) ** (dt / cls._REF_WINDOW_S)
+
+    @classmethod
+    def _soft_limit(cls, audio: np.ndarray) -> np.ndarray:
+        abs_x = np.abs(audio)
+        if float(np.max(abs_x)) <= cls._KNEE:
+            return audio
+        knee = cls._KNEE
+        ceiling = cls._CEILING
+        headroom = ceiling - knee
+        out = audio.astype(np.float32, copy=True)
+        over = abs_x > knee
+        mag = abs_x[over].astype(np.float64)
+        limited = knee + headroom * np.tanh((mag - knee) / headroom)
+        limited = np.minimum(limited, ceiling)
+        out[over] = (np.sign(audio[over]) * limited).astype(np.float32)
+        return out
+
     def process(self, chunk: np.ndarray) -> np.ndarray:
         if len(chunk) == 0:
             return chunk
-        peak = float(np.max(np.abs(chunk)))
-        rms = float(np.sqrt(np.mean(chunk**2)))
+        audio = np.asarray(chunk, dtype=np.float32)
+        if not np.isfinite(audio).all():
+            audio = np.nan_to_num(audio, nan=0.0, posinf=0.0, neginf=0.0)
+        peak = float(np.max(np.abs(audio)))
+        rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float32))))
+        dt = len(audio) / float(SAMPLE_RATE)
 
         # 纯静音或微弱底噪：不盲目放大，增益平缓回落至 1.0
         if rms < self.noise_gate_rms or peak < 1e-4:
-            self.current_gain += (1.0 - self.current_gain) * self.decay_rate
-            return chunk * self.current_gain
+            alpha = self._smooth_alpha(self.decay_rate, dt)
+            self.current_gain += (1.0 - self.current_gain) * alpha
+            return self._soft_limit((audio * np.float32(self.current_gain)).astype(np.float32))
 
         # 计算当前目标增益，受限在 [1.0, max_gain]
         desired_gain = self.target_peak / peak
         desired_gain = max(1.0, min(self.max_gain, desired_gain))
 
-        # 快降慢升平滑过渡
-        if desired_gain < self.current_gain:
-            self.current_gain += (desired_gain - self.current_gain) * self.attack_rate
-        else:
-            self.current_gain += (desired_gain - self.current_gain) * self.decay_rate
+        # 快降慢升平滑过渡（按块时长归一化）
+        rate = self.attack_rate if desired_gain < self.current_gain else self.decay_rate
+        alpha = self._smooth_alpha(rate, dt)
+        self.current_gain += (desired_gain - self.current_gain) * alpha
 
-        out = chunk * self.current_gain
-        max_val = np.max(np.abs(out))
-        if max_val > 0.95:
-            out = np.clip(out, -0.98, 0.98)
-        return out
+        out = (audio * np.float32(self.current_gain)).astype(np.float32)
+        return self._soft_limit(out)

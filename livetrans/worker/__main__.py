@@ -1,5 +1,5 @@
 import sys
 
-from livetrans.worker.server import main
+from livetrans_stt.worker.server import main
 
 sys.exit(main())

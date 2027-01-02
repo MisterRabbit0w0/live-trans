@@ -25,6 +25,7 @@ class RuntimeCoordinator:
         self._recorder = recorder if recorder is not None else Recorder()
         self._ids = itertools.count(1)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="livetrans-lifecycle")
+        self._lock = threading.Lock()
         self._pipeline = None
         self._cancel = threading.Event()
         self.generation = 0
@@ -43,10 +44,14 @@ class RuntimeCoordinator:
         return generation
 
     def _stop_current(self):
-        if self._pipeline is not None:
-            if self._pipeline.stop() is False:
+        with self._lock:
+            pipeline = self._pipeline
+        if pipeline is not None:
+            if pipeline.stop() is False:
                 return False
-            self._pipeline = None
+            with self._lock:
+                if self._pipeline is pipeline:
+                    self._pipeline = None
         return True
 
     def _start(self, generation, cancel, cfg, paused, resume):
@@ -59,10 +64,17 @@ class RuntimeCoordinator:
                 self._ids = itertools.count(1)
             if cancel.is_set():
                 return
-            self._pipeline = self._factory(cfg, lambda e: self.on_event(generation, e), cancel,
-                                           ids=self._ids, recorder=self._recorder)
-            self._pipeline.start(paused=paused)
+            pipeline = self._factory(cfg, lambda e: self.on_event(generation, e), cancel,
+                                     ids=self._ids, recorder=self._recorder)
+            with self._lock:
+                self._pipeline = pipeline
+            pipeline.start(paused=paused)
         except Exception as error:
+            # Close any recorder opened before/during the failed start so an empty
+            # 0-entry file is removed and Records won't show a stuck active recording.
+            self._recorder.close()
+            with self._lock:
+                self._pipeline = None
             self.on_event(generation, {"kind": "failed", "error": type(error).__name__})
 
     def stop(self):
@@ -84,8 +96,10 @@ class RuntimeCoordinator:
             self.on_event(generation, {"kind": "stopped"})
 
     def pause(self, paused):
-        if self._pipeline is not None:
-            self._pipeline.set_paused(paused)
+        with self._lock:
+            pipeline = self._pipeline
+        if pipeline is not None:
+            pipeline.set_paused(paused)
 
     def reconfigure(self, cfg):
         """Hand downstream changes to the running session without a restart."""
@@ -95,14 +109,17 @@ class RuntimeCoordinator:
 
     def _reconfigure(self, generation, cancel, cfg):
         # A later start or stop owns the session and already has the new settings.
-        if generation != self.generation or cancel.is_set() or self._pipeline is None:
+        with self._lock:
+            pipeline = self._pipeline
+        if generation != self.generation or cancel.is_set() or pipeline is None:
             return
         try:
-            self._pipeline.reconfigure(cfg)
+            pipeline.reconfigure(cfg)
         except Exception as error:
             # Never leave a session running behind a reported failure.
             cancel.set()
             self._stop_current()
+            self._recorder.close()
             self.on_event(generation, {"kind": "failed", "error": type(error).__name__})
 
     def close(self):

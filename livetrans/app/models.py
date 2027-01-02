@@ -10,8 +10,7 @@ import logging
 import threading
 from collections.abc import Callable
 
-from ..asr.whisper_local import cuda_allowed
-from ..worker.client import WorkerError, WorkerProcess
+from ..stt import WorkerError, WorkerProcess, cuda_allowed
 from . import system
 
 log = logging.getLogger(__name__)
@@ -24,6 +23,11 @@ _UNSET = object()
 def _normalize_language(language: str | None) -> str | None:
     lang = (language or "").strip().lower()
     return None if not lang or lang == "auto" else lang
+
+
+def _normalize_device(device: str | None) -> str:
+    dev = (device or "").strip().lower()
+    return dev or "auto"
 
 
 def size_label(size: float) -> str:
@@ -41,12 +45,14 @@ class ModelManager:
         self._state = "idle"  # idle | loading | downloading | deleting
         self._runtime = ""
         self._language: str | None = None
+        self._device = "auto"
         self._listing: dict = {}
         self._error = ""
         self._target = ""
         self._done = self._total = 0.0
         self._worker = None
         self._cancelled = False
+        self._closed = False
 
     @property
     def state(self):
@@ -117,34 +123,44 @@ class ModelManager:
     def isInstalled(self, name):
         return any(m["name"] == name for m in self._listing.get("installed", []))
 
-    def _models_request(self, runtime: str, language: str | None) -> dict:
-        req: dict = {"op": "models", "cuda": cuda_allowed(runtime)}
+    def _models_request(self, runtime: str, language: str | None, device: str = "auto") -> dict:
+        req: dict = {"op": "models", "cuda": cuda_allowed(runtime), "device": device}
         if language is not None:
             req["language"] = language
         return req
 
-    def refresh(self, runtime, language=_UNSET):
+    def refresh(self, runtime, language=_UNSET, device=_UNSET):
         if self.busy:
             return
         if language is not _UNSET:
             self._language = _normalize_language(language)
+        if device is not _UNSET:
+            self._device = _normalize_device(device)
         self._begin("loading", runtime, "")
-        self._run("models", self._models_request(runtime, self._language), LIST_TIMEOUT)
+        self._run(
+            "models",
+            self._models_request(runtime, self._language, self._device),
+            LIST_TIMEOUT,
+        )
 
-    def download(self, runtime, name, language=_UNSET):
+    def download(self, runtime, name, language=_UNSET, device=_UNSET):
         name = name.strip()
         if self.busy or not name:
             return
         if language is not _UNSET:
             self._language = _normalize_language(language)
+        if device is not _UNSET:
+            self._device = _normalize_device(device)
         self._begin("downloading", runtime, name)
         self._run("download", {"op": "download", "model": name}, FRAME_TIMEOUT)
 
-    def remove(self, runtime, name, language=_UNSET):
+    def remove(self, runtime, name, language=_UNSET, device=_UNSET):
         if self.busy:
             return
         if language is not _UNSET:
             self._language = _normalize_language(language)
+        if device is not _UNSET:
+            self._device = _normalize_device(device)
         self._begin("deleting", runtime, name)
         self._run("delete", {"op": "delete", "model": name}, LIST_TIMEOUT)
 
@@ -160,7 +176,16 @@ class ModelManager:
             system.open_directory(self.directory)
 
     def close(self):
-        self.cancel()
+        """Terminate any active worker process regardless of busy state."""
+        self._closed = True
+        worker = self._worker
+        if worker is not None:
+            if self._state == "downloading":
+                self._cancelled = True
+            try:
+                worker.kill()
+            except OSError:
+                pass
 
     def _begin(self, state, runtime, target):
         if runtime != self._runtime:
@@ -172,27 +197,38 @@ class ModelManager:
     def _run(self, operation, request, timeout):
         runtime = self._runtime
         language = self._language
+        device = self._device
 
         def work():
+            if self._closed:
+                return
             worker = self._factory(runtime)
             self._worker = worker
+            if self._closed:
+                self._worker = None
+                return
             result, message = None, ""
             try:
                 worker.start()
+                if self._closed:
+                    return
                 result = worker.request(request, timeout=timeout, on_progress=(
                     lambda done, total: self._loop.post(self._on_progress,
                                                         float(done), float(total))))
-                if operation != "models":
+                if operation != "models" and not self._closed:
                     # Show the environment's contents after every change.
-                    result = worker.request(self._models_request(runtime, language),
-                                            timeout=LIST_TIMEOUT)
+                    result = worker.request(
+                        self._models_request(runtime, language, device),
+                        timeout=LIST_TIMEOUT,
+                    )
             except (WorkerError, OSError) as error:
                 log.warning("模型操作 %s 失败 (%s)", operation, type(error).__name__)
                 message = str(error) or type(error).__name__
             finally:
                 self._worker = None
                 worker.stop()
-            self._loop.post(self._on_finished, operation, result, message)
+            if not self._closed:
+                self._loop.post(self._on_finished, operation, result, message)
 
         threading.Thread(target=work, name=f"livetrans-models-{operation}", daemon=True).start()
 

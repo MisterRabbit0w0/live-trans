@@ -9,6 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Protocol
 
 import numpy as np
@@ -83,15 +84,42 @@ class UnsupportedBackend(AudioBackend):
         return self.open_system(on_chunk)
 
 
+@lru_cache(maxsize=16)
+def _lowpass_kernel(rate: int, taps: int = 31) -> np.ndarray:
+    """Hann-windowed sinc anti-aliasing FIR kernel normalized to unit DC gain."""
+    cutoff = 0.45 * TARGET_RATE / rate
+    n = np.arange(taps, dtype=np.float64) - (taps - 1) / 2.0
+    kernel = np.sinc(2.0 * cutoff * n) * np.hanning(taps + 2)[1:-1]
+    kernel /= kernel.sum()
+    return kernel.astype(np.float32)
+
+
 def to_mono_16k(buf: np.ndarray, rate: int, channels: int) -> np.ndarray:
-    """Downmix interleaved float32 samples and linearly resample to 16 kHz."""
+    """Downmix interleaved float32 samples, anti-alias filter, and resample to 16 kHz."""
+    buf = np.asarray(buf, dtype=np.float32)
+    if buf.size == 0:
+        return np.empty(0, dtype=np.float32)
+    if not np.isfinite(buf).all():
+        buf = np.nan_to_num(buf, nan=0.0, posinf=0.0, neginf=0.0)
     if channels > 1:
         frames = len(buf) // channels
+        if frames <= 0:
+            return np.empty(0, dtype=np.float32)
         buf = buf[: frames * channels].reshape(-1, channels).mean(axis=1)
     if rate != TARGET_RATE:
         n_out = int(round(len(buf) * TARGET_RATE / rate))
         if n_out <= 0:
             return np.empty(0, dtype=np.float32)
+        if rate > TARGET_RATE and len(buf) > 1:
+            kernel = _lowpass_kernel(rate)
+            pad = len(kernel) // 2
+            buf = np.convolve(np.pad(buf, pad, mode="edge"), kernel, mode="valid")
+            # Exact integer decimation (e.g. 48 kHz -> 16 kHz is [::3]): skips
+            # per-packet linspace/interp allocations with identical sample values.
+            if rate % TARGET_RATE == 0:
+                factor = rate // TARGET_RATE
+                if len(buf) % factor == 0:
+                    return np.ascontiguousarray(buf[::factor], dtype=np.float32)
         x_old = np.linspace(0.0, 1.0, num=len(buf), endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=n_out, endpoint=False)
         buf = np.interp(x_new, x_old, buf)

@@ -4,11 +4,13 @@ from __future__ import annotations
 import errno
 import logging
 import threading
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
 from ..audio import get_backend
 from ..config import AppConfig, config_dir
+from ..mt import LocalTranslateModelManager, list_models, probe_translation
 from ..record.transcript import records_dir
 from . import system
 from .models import ModelManager
@@ -19,10 +21,22 @@ from .subtitles import SubtitleBuffer
 
 log = logging.getLogger(__name__)
 
+SUBTITLE_HISTORY_LIMIT = 50
+
+_TRANSLATE_ERROR_DETAILS = {
+    "TranslateAuthError": "翻译服务鉴权失败，请检查 API Key 是否正确。",
+    "TranslateModelNotFound": "翻译模型不存在或地址错误，请检查模型名称与服务地址。",
+    "TranslateRateLimit": "翻译接口触发限流，请稍后重试或更换模型。",
+    "TranslateTimeout": "翻译请求超时，请检查网络连接或更换更快的模型。",
+    "TranslateUnreachable": "无法连接翻译服务，请检查服务地址或本地服务是否启动。",
+    "TranslateModelMissing": "所选本地翻译模型尚未下载，请在「翻译」页下载或切换到外部接口。",
+}
+
 
 class AppController:
     def __init__(self, cfg: AppConfig, path: Path | None = None, runtime=None, *,
                  loop, models: ModelManager | None = None,
+                 translate_models: LocalTranslateModelManager | None = None,
                  on_change=lambda: None, on_event=lambda name, payload: None):
         self.on_change = on_change
         self.on_event = on_event
@@ -30,8 +44,12 @@ class AppController:
         self.cfg = cfg
         self._path = path
         self.settings = SettingsStore(cfg, on_change=self._changed)
-        self.subtitles = SubtitleBuffer(cfg.subtitle.max_lines)
+        self.subtitles = SubtitleBuffer(cfg.subtitle.max_lines,
+                                        history_limit=SUBTITLE_HISTORY_LIMIT)
         self.models = models or ModelManager(loop, on_change=self._changed)
+        self.translate_models = translate_models or LocalTranslateModelManager(
+            loop, on_change=self._changed
+        )
         self.runtime = runtime or RuntimeCoordinator()
         self.runtime.on_event = lambda g, e: loop.post(self._runtime_event, g, e)
 
@@ -55,6 +73,8 @@ class AppController:
         self._quitting = False
         self._font_save_previous: int | None = None
         self._click_through_save_previous: bool | None = None
+        self._translation_save_previous: bool | None = None
+        self._record_save_previous: bool | None = None
         self._devices = [self._default_device()]
         self._processes = []
         self._refreshing = False
@@ -107,6 +127,10 @@ class AppController:
             return "所选识别模型尚未下载，请在语音识别页下载后重试。"
         for stage in ("audio", "asr", "translate"):
             if self._stages.get(stage) == "error":
+                if stage == "translate":
+                    detail = _TRANSLATE_ERROR_DETAILS.get(self._stage_errors.get("translate", ""))
+                    if detail:
+                        return detail
                 return errors[stage] + "，请检查对应设置"
         if self._stages.get("record") == "error":
             return "记录文件无法写入，已停止记录；主流程不受影响。"
@@ -192,7 +216,19 @@ class AppController:
 
     @property
     def translationModelLabel(self):
-        return self.cfg.translate.model
+        t = self.cfg.translate
+        backend = getattr(t, "backend", "openai")
+        local_raw = getattr(t, "local_model", "auto") or "auto"
+        if local_raw == "auto":
+            local_name = "自动选择"
+        else:
+            local_path = Path(local_raw)
+            local_name = local_path.name if local_path.is_absolute() else local_raw
+        if backend == "local":
+            return f"内置本地 · {local_name}"
+        if backend == "hybrid":
+            return f"双层 · {t.model or local_name}"
+        return t.model
 
     @property
     def targetLanguageLabel(self):
@@ -227,6 +263,7 @@ class AppController:
             "recordEnabled": self.cfg.record.enabled,
             "subtitleVisible": self._subtitle_visible,
             "subtitleClickThrough": self.subtitleClickThrough,
+            "notice": self._notice,
             "noticeIsError": self._error,
             "committed": self.committed,
             "sourceLabel": self.sourceLabel,
@@ -252,6 +289,16 @@ class AppController:
 
     def showControlCenter(self):
         self._emit("showRequested")
+
+    def copyText(self, text: str) -> dict:
+        ok = system.copy_to_clipboard(str(text))
+        return {"ok": ok}
+
+    def clearSubtitles(self):
+        self.subtitles.clear()
+
+    def _emit_silent_level(self):
+        self._emit("audioLevel", {"rms_db": -60.0, "vad_prob": 0.0, "in_speech": False})
 
     def start(self):
         if self._state not in ("idle", "error") or self._quitting:
@@ -282,6 +329,8 @@ class AppController:
             paused = self._state == "running"
             self.runtime.pause(paused)
             self._state = "paused" if paused else "running"
+            if paused:
+                self._emit_silent_level()
             self._changed()
 
     def stop(self):
@@ -290,6 +339,7 @@ class AppController:
         self._state = "stopping"
         self._stages = {}
         self._generation = self.runtime.stop()
+        self._emit_silent_level()
         self._changed()
 
     def toggleSubtitles(self):
@@ -309,28 +359,51 @@ class AppController:
         else:
             self._click_through_save_previous = None
     def toggleTranslation(self):
+        if self.busy:
+            return
         new_val = not getattr(self.cfg.translate, "enabled", True)
+        if new_val:
+            probe = deepcopy(self.cfg)
+            probe.translate.enabled = True
+            trans_errors = {
+                k: v for k, v in validate_config(probe).items()
+                if k.startswith("translate.")
+            }
+            if trans_errors:
+                self._message(
+                    "翻译配置不完整，请在「翻译服务」页填写服务地址与模型后再开启。",
+                    True,
+                )
+                return
         self.cfg.translate.enabled = new_val
-        self.settings.setValue("translate.enabled", new_val)
+        previous_saved = self.settings.sync_translation(new_val)
         if self._state in ("running", "paused"):
             self._generation = self.runtime.reconfigure(self.cfg)
-        self._changed()
         try:
             self.cfg.save(self._path)
         except OSError:
-            pass
+            self.settings.restore_translation_snapshot(previous_saved)
+            self._translation_save_previous = previous_saved
+            self._message("翻译开关已切换，但暂时无法保存到配置文件。", True)
+        else:
+            self._translation_save_previous = None
 
     def toggleRecord(self):
+        if self.busy:
+            return
         new_val = not self.cfg.record.enabled
         self.cfg.record.enabled = new_val
-        self.settings.setValue("record.enabled", new_val)
+        previous_saved = self.settings.sync_record(new_val)
         if self._state in ("running", "paused"):
             self._generation = self.runtime.reconfigure(self.cfg)
-        self._changed()
         try:
             self.cfg.save(self._path)
         except OSError:
-            pass
+            self.settings.restore_record_snapshot(previous_saved)
+            self._record_save_previous = previous_saved
+            self._message("记录开关已切换，但暂时无法保存到配置文件。", True)
+        else:
+            self._record_save_previous = None
 
     def applySettings(self):
         if self.busy or not self.settings.dirty:
@@ -356,6 +429,8 @@ class AppController:
         self.cfg = candidate
         self._font_save_previous = None
         self._click_through_save_previous = None
+        self._translation_save_previous = None
+        self._record_save_previous = None
         self.settings.commit(candidate)
         self.subtitles.set_limit(candidate.subtitle.max_lines)
         self._emit("configApplied")
@@ -386,6 +461,7 @@ class AppController:
     def discardSettings(self):
         self.settings.discard()
         restored = False
+        reconfigure_needed = False
         if self._font_save_previous is not None:
             self.cfg.subtitle.font_size = self._font_save_previous
             self._font_save_previous = None
@@ -394,6 +470,18 @@ class AppController:
             self.cfg.subtitle.click_through = self._click_through_save_previous
             self._click_through_save_previous = None
             restored = True
+        if self._translation_save_previous is not None:
+            self.cfg.translate.enabled = self._translation_save_previous
+            self._translation_save_previous = None
+            restored = True
+            reconfigure_needed = True
+        if self._record_save_previous is not None:
+            self.cfg.record.enabled = self._record_save_previous
+            self._record_save_previous = None
+            restored = True
+            reconfigure_needed = True
+        if reconfigure_needed and self._state in ("running", "paused"):
+            self._generation = self.runtime.reconfigure(self.cfg)
         if restored:
             self._changed()
 
@@ -408,11 +496,30 @@ class AppController:
         if generation != self._generation:
             return
         kind = event["kind"]
+        if kind == "level":
+            if self._state != "running":
+                return
+            self._emit("audioLevel", {
+                "rms_db": float(event.get("rms_db", -60.0)),
+                "vad_prob": float(event.get("vad_prob", 0.0)),
+                "in_speech": bool(event.get("in_speech", False)),
+            })
+            return
         if kind == "draft":
             original = event.get("original", "")
             if original and self._state != "running":
                 return
-            self.subtitles.set_draft(original, event.get("language", ""))
+            self.subtitles.set_draft(
+                original,
+                event.get("language", ""),
+                unstable=event.get("unstable", ""),
+            )
+            return
+        if kind == "draft_translation":
+            translation = event.get("translation", "")
+            if translation and self._state != "running":
+                return
+            self.subtitles.set_draft_translation(translation)
             return
         if kind == "entry":
             self.subtitles.add(event["id"], event["original"], event["language"])
@@ -443,6 +550,7 @@ class AppController:
             self._subtitle_visible = False
             self.subtitles.clear_draft()
             self.subtitles.clear_streaming()
+            self._emit_silent_level()
             if self._quitting:
                 self._emit("quitReady")
         elif kind == "failed":
@@ -450,11 +558,14 @@ class AppController:
             self._quitting = False
             self.subtitles.clear_draft()
             self.subtitles.clear_streaming()
+            self._emit_silent_level()
             prefix = "设置已保存，启动失败。" if self._restarting else "操作未完成。"
             if event.get("reason") == "shutdown_pending":
                 detail = "上一会话仍在停止，尚未启动新会话。请稍后重试。"
             elif event.get("error") == "ModelNotDownloaded":
                 detail = "所选识别模型尚未下载，请在「语音识别」页下载。"
+            elif event.get("error") == "TranslateModelMissing":
+                detail = "所选本地翻译模型尚未下载，请在「翻译」页下载或切换到外部接口。"
             else:
                 detail = "请检查声音来源、模型或服务配置，然后重试。"
             self._notice = prefix + detail
@@ -524,6 +635,60 @@ class AppController:
         self._generation = self.runtime.stop()
         self._changed()
 
+    def resolveTranslateProbeParams(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        target_language: str | None = None,
+    ) -> dict[str, str]:
+        """Snapshot translation endpoint defaults from the settings draft on the loop thread."""
+        draft = self.settings.draft["translate"]
+        raw_target = draft["target_language"] if target_language is None else target_language
+        return {
+            "base_url": str(draft["base_url"] if base_url is None else base_url).strip(),
+            "api_key": str(draft["api_key"] if api_key is None else api_key).strip(),
+            "model": str(draft["model"] if model is None else model).strip(),
+            "target_language": str(raw_target).strip() or "中文",
+        }
+
+    def testTranslation(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        target_language: str | None = None,
+    ) -> dict:
+        if None in (base_url, api_key, model, target_language):
+            resolved = self.resolveTranslateProbeParams(base_url, api_key, model, target_language)
+        else:
+            resolved = {
+                "base_url": str(base_url).strip(),
+                "api_key": str(api_key).strip(),
+                "model": str(model).strip(),
+                "target_language": str(target_language).strip() or "中文",
+            }
+        return probe_translation(
+            resolved["base_url"],
+            resolved["api_key"],
+            resolved["model"],
+            resolved["target_language"],
+        )
+
+    def listTranslateModels(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> dict:
+        if None in (base_url, api_key):
+            resolved = self.resolveTranslateProbeParams(base_url, api_key)
+            url, key = resolved["base_url"], resolved["api_key"]
+        else:
+            url, key = str(base_url).strip(), str(api_key).strip()
+        return list_models(url, key)
+
     def close(self):
+        self.records.close()
         self.models.close()
+        self.translate_models.close()
         self.runtime.close()

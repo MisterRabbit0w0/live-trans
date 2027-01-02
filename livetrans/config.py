@@ -50,11 +50,18 @@ class AsrConfig:
 @dataclass
 class TranslateConfig:
     enabled: bool = True  # 是否开启翻译（关闭时仅进行语音识别与记录）
+    backend: str = "openai"  # openai | local | hybrid
     # 本地 Ollama 与云端共用 OpenAI 兼容接口，仅 base_url/key/model 不同
     base_url: str = "http://localhost:11434/v1"
     api_key: str = "ollama"
     model: str = "qwen2.5:7b-instruct"
+    # 内置纯本地 CTranslate2 翻译引擎（local / hybrid 模式使用）
+    local_model: str = "auto"  # auto | catalog id | 本地自定义导出目录路径
+    local_device: str = "auto"  # auto | cpu | cuda
+    draft_translate: bool = True  # 说话中用本地极速引擎实时翻译稳定草稿前缀
     target_language: str = "中文"
+    style: str = "live"  # live | meeting | literal
+    glossary: str = ""  # 每行一条术语（原词 = 译名 或保留原词）
 
 @dataclass
 class SubtitleStyle:
@@ -135,10 +142,10 @@ class AppConfig:
             if not hasattr(target, key) or key.startswith("_"):
                 return
             default = getattr(target, key)
-            if type(value) is type(default) or (
-                isinstance(default, float) and type(value) is int
-            ):
+            if type(value) is type(default):
                 setattr(target, key, value)
+            elif isinstance(default, float) and type(value) is int:
+                setattr(target, key, float(value))
 
         for section_name in ("asr", "translate", "subtitle", "ui", "record"):
             section_data = data.get(section_name)

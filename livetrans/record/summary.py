@@ -11,12 +11,19 @@ import logging
 import os
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from livetrans_mt.openai_compat import (
+    _auth_headers,
+    _is_loopback,
+    format_glossary_prompt,
+    strip_think,
+)
 
 from ..config import TranslateConfig
 
@@ -28,6 +35,7 @@ PROMPT_VERSION = 2
 SUMMARY_TIMEOUT_S = 60.0
 # cfg.record.summary_max_chars 缺失或非法时的回退值
 DEFAULT_MAX_INPUT_CHARS = 120_000
+SUMMARY_STORE_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -43,14 +51,20 @@ class SummaryService:
     api_key: str
     timeout: float = SUMMARY_TIMEOUT_S
     max_input_chars: int = DEFAULT_MAX_INPUT_CHARS
+    glossary: str = ""
 
     @classmethod
     def from_config(cls, translate: TranslateConfig, max_input_chars=None) -> SummaryService:
         budget = max_input_chars
         if not isinstance(budget, int) or isinstance(budget, bool) or budget <= 0:
             budget = DEFAULT_MAX_INPUT_CHARS
-        return cls(base_url=str(translate.base_url), model=str(translate.model),
-                   api_key=str(translate.api_key), max_input_chars=budget)
+        return cls(
+            base_url=str(translate.base_url),
+            model=str(translate.model),
+            api_key=str(translate.api_key),
+            max_input_chars=budget,
+            glossary=str(getattr(translate, "glossary", "") or ""),
+        )
 
 
 def service_identity(base_url: str) -> str:
@@ -69,10 +83,19 @@ def service_identity(base_url: str) -> str:
 
 
 def summary_cache_key(source_bytes: bytes, mode: str, service: SummaryService) -> str:
-    """缓存有效性键：源内容哈希 + 模式 + 模型 + 服务身份 + 提示词版本。"""
+    """缓存有效性键：源内容哈希 + 模式 + 模型 + 服务身份 + 提示词版本（+ 术语表哈希）。"""
     digest = hashlib.sha256(source_bytes).hexdigest()
-    return "|".join([f"v{PROMPT_VERSION}", digest, mode, service.model,
-                     service_identity(service.base_url)])
+    parts = [
+        f"v{PROMPT_VERSION}",
+        digest,
+        mode,
+        service.model,
+        service_identity(service.base_url),
+    ]
+    glossary_prompt = format_glossary_prompt(service.glossary)
+    if glossary_prompt:
+        parts.append(hashlib.sha256(glossary_prompt.encode("utf-8")).hexdigest()[:16])
+    return "|".join(parts)
 
 
 MINUTES_SYSTEM_PROMPT = """你是一个专业的会议纪要与对话总结专家。
@@ -146,6 +169,8 @@ def generate_summary(
     service: SummaryService,
     mode: str = "minutes",
     meta: dict | None = None,
+    *,
+    on_client: Callable[[httpx.Client | None], None] | None = None,
 ) -> dict:
     """调用快照指定的服务生成总结。
 
@@ -168,6 +193,9 @@ def generate_summary(
     system_prompt = (
         MINUTES_SYSTEM_PROMPT if mode == "minutes" else CONCISE_SYSTEM_PROMPT
     )
+    glossary_block = format_glossary_prompt(service.glossary)
+    if glossary_block:
+        system_prompt = f"{system_prompt}\n\n{glossary_block}"
     summary_hint = "结构化会议纪要" if mode == "minutes" else "极简摘要"
     user_content = (
         f"以下是完整的实时语音识别与翻译记录：\n\n{transcript_text}\n\n"
@@ -175,7 +203,12 @@ def generate_summary(
     )
 
     url = service.base_url.rstrip("/") + "/chat/completions"
-    headers = {"Authorization": f"Bearer {service.api_key}"}
+    client_kwargs: dict = {
+        "headers": _auth_headers(service.api_key),
+        "timeout": service.timeout,
+    }
+    if _is_loopback(service.base_url):
+        client_kwargs["trust_env"] = False
 
     extra_body = {"enable_thinking": False}
     body = {
@@ -190,22 +223,31 @@ def generate_summary(
         **extra_body,
     }
 
-    with httpx.Client(headers=headers, timeout=service.timeout) as client:
-        resp = client.post(url, json=body)
-        if resp.status_code == 400 and "enable_thinking" in body:
-            # 兼容不支持 enable_thinking 参数的端点
-            body.pop("enable_thinking", None)
+    with httpx.Client(**client_kwargs) as client:
+        if on_client is not None:
+            on_client(client)
+        try:
             resp = client.post(url, json=body)
+            if resp.status_code in (400, 422) and "enable_thinking" in body:
+                # 兼容不支持 enable_thinking 参数的端点
+                body.pop("enable_thinking", None)
+                resp = client.post(url, json=body)
 
-        resp.raise_for_status()
-        data = resp.json()
+            resp.raise_for_status()
+            data = resp.json()
+        finally:
+            if on_client is not None:
+                on_client(None)
 
-    choices = data.get("choices") or []
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError("大模型服务返回错误")
+    choices = data.get("choices") or [] if isinstance(data, dict) else []
     if not choices:
         raise RuntimeError("大模型服务未返回有效内容")
 
     choice = choices[0]
-    content = str(choice.get("message", {}).get("content") or "").strip()
+    raw_content = str(choice.get("message", {}).get("content") or "")
+    content = strip_think(raw_content)
     # finish_reason == "length" 或空内容都不能当作完整纪要
     if choice.get("finish_reason") == "length":
         raise RuntimeError("纪要被截断：模型输出达到长度上限，请缩短记录或调整后重试")
@@ -224,35 +266,122 @@ def summary_file_path(record_path: Path) -> Path:
     return record_path.with_suffix(".summary.json")
 
 
-def load_summary(record_path: Path) -> dict | None:
+def load_summaries(record_path: Path) -> dict[str, dict]:
+    """Read all saved summary modes, supporting both v2 and legacy v1 files."""
     path = summary_file_path(record_path)
     if not path.is_file():
-        return None
+        return {}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if data.get("version") == SUMMARY_STORE_VERSION and isinstance(data.get("modes"), dict):
+        return {
+            str(mode): entry
+            for mode, entry in data["modes"].items()
+            if isinstance(entry, dict)
+        }
+    if "content" in data:
+        mode = str(data.get("mode") or "minutes")
+        return {mode: data}
+    return {}
+
+
+def load_summary(record_path: Path, mode: str | None = None) -> dict | None:
+    """Load one summary entry: matching ``mode``, or default (prefer ``minutes``)."""
+    modes = load_summaries(record_path)
+    if not modes:
         return None
+    if mode is not None:
+        return modes.get(mode)
+    if "minutes" in modes:
+        return modes["minutes"]
+    return max(modes.values(), key=lambda item: float(item.get("created_at") or 0.0))
 
 
 def save_summary(record_path: Path, summary_data: dict) -> None:
-    """原子写入缓存：先写临时文件并 fsync，再 os.replace；失败抛 OSError。"""
+    """原子合并写入 v2 缓存（按模式共存，互不覆盖）；任意异常均清理临时文件。"""
     path = summary_file_path(record_path)
+    existing = load_summaries(record_path)
+    mode = str(summary_data.get("mode") or "minutes")
+    entry = dict(summary_data)
+    entry.setdefault("mode", mode)
+    existing[mode] = entry
+    payload = {"version": SUMMARY_STORE_VERSION, "modes": existing}
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(summary_data, stream, ensure_ascii=False, indent=2)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-    except OSError:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    finally:
+        if os.path.exists(temporary):
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
 
 
-def format_markdown_export(record_data: dict, summary_data: dict | None) -> str:
+def _clean_cue_line(text: str) -> str:
+    return " ".join(str(text or "").replace("\r", " ").splitlines()).strip()
+
+
+def _format_subtitle_time(seconds: float, sep: str) -> str:
+    ms = max(0, int(round(seconds * 1000)))
+    hours, rem = divmod(ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, millis = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}{sep}{millis:03d}"
+
+
+def _entry_track_lines(entry: dict, track: str) -> list[str]:
+    orig = _clean_cue_line(entry.get("text", ""))
+    trans = _clean_cue_line(entry.get("translation", ""))
+    if track == "original":
+        return [orig] if orig else []
+    if track == "translation":
+        chosen = trans or orig
+        return [chosen] if chosen else []
+    if trans and orig and trans != orig:
+        return [trans, orig]
+    chosen = trans or orig
+    return [chosen] if chosen else []
+
+
+def _build_subtitle_cues(record_data: dict, track: str) -> list[tuple[float, float, list[str]]]:
+    meta = record_data.get("meta", {})
+    entries = record_data.get("entries", [])
+    origin = session_origin(meta, entries)
+    cues: list[list] = []
+    for entry in entries:
+        lines = _entry_track_lines(entry, track)
+        if not lines:
+            continue
+        start = max(0.0, float(entry.get("start", 0.0)) - origin)
+        raw_end = float(entry.get("end", entry.get("start", 0.0))) - origin
+        end = max(raw_end, start + 0.5)
+        cues.append([start, end, lines])
+    for idx in range(len(cues) - 1):
+        cur_start, cur_end, _ = cues[idx]
+        next_start, next_end, _ = cues[idx + 1]
+        if cur_end > next_start:
+            if next_start > cur_start:
+                cues[idx][1] = next_start
+            else:
+                cues[idx + 1][0] = cur_end
+                cues[idx + 1][1] = max(next_end, cur_end + 0.5)
+    return [(start, end, lines) for start, end, lines in cues]
+
+
+def format_markdown_export(
+    record_data: dict,
+    summary_data: dict | None,
+    *,
+    track: str = "bilingual",
+) -> str:
     """导出为格式化 Markdown 文本。"""
     meta = record_data.get("meta", {})
     entries = record_data.get("entries", [])
@@ -295,7 +424,14 @@ def format_markdown_export(record_data: dict, summary_data: dict | None) -> str:
         orig = str(e.get("text", "")).strip()
         trans = str(e.get("translation", "")).strip()
 
-        if trans and orig and trans != orig:
+        if track == "original":
+            if orig:
+                lines.append(f"- {time_tag} {orig}")
+        elif track == "translation":
+            chosen = trans or orig
+            if chosen:
+                lines.append(f"- {time_tag} {chosen}")
+        elif trans and orig and trans != orig:
             lines.append(f"- {time_tag} **{orig}**")
             lines.append(f"  - 译文：{trans}")
         elif trans:
@@ -304,4 +440,69 @@ def format_markdown_export(record_data: dict, summary_data: dict | None) -> str:
             lines.append(f"- {time_tag} {orig}")
 
     return "\n".join(lines) + "\n"
+
+
+export_markdown = format_markdown_export
+
+
+def _format_txt_export(record_data: dict, track: str) -> str:
+    meta = record_data.get("meta", {})
+    entries = record_data.get("entries", [])
+    origin = session_origin(meta, entries)
+    lines: list[str] = []
+    for e in entries:
+        start_s = max(0.0, float(e.get("start", 0.0)) - origin)
+        time_tag = f"[{format_relative_time(start_s)}]"
+        orig = _clean_cue_line(e.get("text", ""))
+        trans = _clean_cue_line(e.get("translation", ""))
+        if track == "original":
+            if orig:
+                lines.append(f"{time_tag} {orig}")
+        elif track == "translation":
+            chosen = trans or orig
+            if chosen:
+                lines.append(f"{time_tag} {chosen}")
+        elif trans and orig and trans != orig:
+            lines.append(f"{time_tag} {orig}\n        {trans}")
+        elif trans:
+            lines.append(f"{time_tag} {trans}")
+        elif orig:
+            lines.append(f"{time_tag} {orig}")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def export_transcript(
+    transcript: dict,
+    summary: dict | None = None,
+    *,
+    format: str = "md",
+    track: str = "bilingual",
+) -> tuple[str, str]:
+    """Export a transcript as ``(extension, content)`` in md, srt, vtt, or txt."""
+    fmt = (format or "md").strip().lower()
+    if fmt not in ("md", "srt", "vtt", "txt"):
+        raise ValueError("不支持的导出格式")
+    trk = (track or "bilingual").strip().lower()
+    if trk not in ("bilingual", "translation", "original"):
+        raise ValueError("不支持的导出音轨")
+    if fmt == "md":
+        return "md", format_markdown_export(transcript, summary, track=trk)
+    if fmt == "txt":
+        return "txt", _format_txt_export(transcript, trk)
+    cues = _build_subtitle_cues(transcript, trk)
+    if fmt == "srt":
+        blocks = [
+            f"{idx}\n{_format_subtitle_time(start, ',')} --> "
+            f"{_format_subtitle_time(end, ',')}\n" + "\n".join(cue_lines)
+            for idx, (start, end, cue_lines) in enumerate(cues, 1)
+        ]
+        return "srt", ("\n\n".join(blocks) + "\n") if blocks else ""
+    blocks = [
+        f"{_format_subtitle_time(start, '.')} --> "
+        f"{_format_subtitle_time(end, '.')}\n" + "\n".join(cue_lines)
+        for start, end, cue_lines in cues
+    ]
+    if not blocks:
+        return "vtt", "WEBVTT\n"
+    return "vtt", "WEBVTT\n\n" + "\n\n".join(blocks) + "\n"
 
