@@ -130,6 +130,9 @@ fn resolve_asset(path: &str) -> Option<Vec<u8>> {
         "icons/external.svg" => Some(stroke_svg(
             r#"<path d="M14 4.5h5.5V10M19.5 4.5l-8 8M17 13.5v4a2 2 0 0 1-2 2H6.5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4"/>"#,
         )),
+        "icons/alert.svg" => Some(stroke_svg(
+            r#"<circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16.2h.01"/>"#,
+        )),
         _ => None,
     }
 }

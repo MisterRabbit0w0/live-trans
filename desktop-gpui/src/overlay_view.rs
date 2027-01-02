@@ -133,16 +133,8 @@ impl Render for SubtitleOverlay {
             status_title
         };
 
-        // Top compact floating icon capsule (completely absent when click-through is locked)
-        let mut top_bar = div()
-            .h(px(30.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px_3();
-
-        if !click_through && self.hovered {
+        // Floating hover icon capsule anchored cleanly over top edge (zero reserved empty strip!)
+        let hover_bar = if !click_through && self.hovered {
             let pill_icon = |id: &'static str,
                              ic: &'static str,
                              label: Option<&'static str>,
@@ -174,102 +166,115 @@ impl Render for SubtitleOverlay {
 
             let sep = || div().w(px(1.0)).h(px(12.0)).bg(rgba(0xffffff20));
             let copy_val = latest_text.clone();
-            top_bar = top_bar.child(
+            Some(
                 div()
+                    .absolute()
+                    .top(px(6.0))
+                    .left_0()
+                    .right_0()
                     .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded(px(8.0))
-                    .bg(rgba(0x0c1018e8))
-                    .border_1()
-                    .border_color(rgba(0xffffff26))
-                    .child(pill_icon(
-                        "ov-pill-pause",
-                        if is_running { "pause" } else { "play" },
-                        Some(if is_running { "暂停" } else { "继续" }),
-                        Box::new(|this, _w, cx| {
-                            this.store.read(cx).call("app.togglePause", None);
-                        }),
-                    ))
-                    .child(sep())
-                    .child(pill_icon(
-                        "ov-pill-dec",
-                        "minus",
-                        None,
-                        Box::new(|this, _w, cx| {
-                            this.store
-                                .read(cx)
-                                .call("app.adjustFont", Some(json!({ "delta": -2 })));
-                        }),
-                    ))
-                    .child(pill_icon(
-                        "ov-pill-inc",
-                        "plus",
-                        None,
-                        Box::new(|this, _w, cx| {
-                            this.store
-                                .read(cx)
-                                .call("app.adjustFont", Some(json!({ "delta": 2 })));
-                        }),
-                    ))
-                    .child(sep())
-                    .child(pill_icon(
-                        "ov-pill-copy",
-                        "copy",
-                        None,
-                        Box::new(move |_this, _w, cx| {
-                            if !copy_val.is_empty() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_val.clone()));
-                            }
-                        }),
-                    ))
-                    .child(pill_icon(
-                        "ov-pill-clear",
-                        "trash",
-                        None,
-                        Box::new(|this, _w, cx| {
-                            this.store.read(cx).call("app.clearSubtitles", None);
-                        }),
-                    ))
-                    .child(pill_icon(
-                        "ov-pill-lock",
-                        "lock",
-                        Some("穿透"),
-                        Box::new(|this, _w, cx| {
-                            this.store.read(cx).call("app.toggleClickThrough", None);
-                        }),
-                    ))
-                    .child(sep())
-                    .child(pill_icon(
-                        "ov-pill-main",
-                        "settings",
-                        None,
-                        Box::new(|this, _w, cx| {
-                            this.store.read(cx).call("app.showControlCenter", None);
-                        }),
-                    ))
-                    .child(pill_icon(
-                        "ov-pill-hide",
-                        "eye_off",
-                        None,
-                        Box::new(|this, _w, cx| {
-                            this.store.read(cx).call("app.toggleSubtitles", None);
-                        }),
-                    )),
-            );
-        }
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(8.0))
+                            .bg(rgba(0x0c1018ec))
+                            .border_1()
+                            .border_color(rgba(0xffffff2c))
+                            .child(pill_icon(
+                                "ov-pill-pause",
+                                if is_running { "pause" } else { "play" },
+                                Some(if is_running { "暂停" } else { "继续" }),
+                                Box::new(|this, _w, cx| {
+                                    this.store.read(cx).call("app.togglePause", None);
+                                }),
+                            ))
+                            .child(sep())
+                            .child(pill_icon(
+                                "ov-pill-dec",
+                                "minus",
+                                None,
+                                Box::new(|this, _w, cx| {
+                                    this.store
+                                        .read(cx)
+                                        .call("app.adjustFont", Some(json!({ "delta": -2 })));
+                                }),
+                            ))
+                            .child(pill_icon(
+                                "ov-pill-inc",
+                                "plus",
+                                None,
+                                Box::new(|this, _w, cx| {
+                                    this.store
+                                        .read(cx)
+                                        .call("app.adjustFont", Some(json!({ "delta": 2 })));
+                                }),
+                            ))
+                            .child(sep())
+                            .child(pill_icon(
+                                "ov-pill-copy",
+                                "copy",
+                                None,
+                                Box::new(move |_this, _w, cx| {
+                                    if !copy_val.is_empty() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_val.clone(),
+                                        ));
+                                    }
+                                }),
+                            ))
+                            .child(pill_icon(
+                                "ov-pill-clear",
+                                "trash",
+                                None,
+                                Box::new(|this, _w, cx| {
+                                    this.store.read(cx).call("app.clearSubtitles", None);
+                                }),
+                            ))
+                            .child(pill_icon(
+                                "ov-pill-lock",
+                                "lock",
+                                Some("穿透"),
+                                Box::new(|this, _w, cx| {
+                                    this.store.read(cx).call("app.toggleClickThrough", None);
+                                }),
+                            ))
+                            .child(sep())
+                            .child(pill_icon(
+                                "ov-pill-main",
+                                "settings",
+                                None,
+                                Box::new(|this, _w, cx| {
+                                    this.store.read(cx).call("app.showControlCenter", None);
+                                }),
+                            ))
+                            .child(pill_icon(
+                                "ov-pill-hide",
+                                "eye_off",
+                                None,
+                                Box::new(|this, _w, cx| {
+                                    this.store.read(cx).call("app.toggleSubtitles", None);
+                                }),
+                            )),
+                    ),
+            )
+        } else {
+            None
+        };
 
         let mut lines_col = div()
             .flex_1()
             .flex()
             .flex_col()
-            .justify_end()
+            .justify_center()
             .items_center()
-            .gap_2()
-            .px_5()
-            .pb_3();
+            .gap_2p5()
+            .px_6()
+            .py_4();
 
         for row in visible_finalized {
             lines_col = lines_col.child(subtitle_entry(
@@ -310,6 +315,7 @@ impl Render for SubtitleOverlay {
 
         div()
             .id("subtitle-overlay-root")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -336,7 +342,7 @@ impl Render for SubtitleOverlay {
                 }),
             )
             .on_scroll(cx.listener(Self::handle_wheel))
-            .child(top_bar)
             .child(lines_col)
+            .when_some(hover_bar, |el, bar| el.child(bar))
     }
 }

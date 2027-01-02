@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, rgb, rgba, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, Render, Subscription, Window, WindowControlArea,
+    canvas, div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render, ScrollHandle, Subscription,
+    Window, WindowControlArea,
 };
 use serde_json::{json, Value};
 
@@ -38,6 +39,7 @@ const TITLEBAR_HEIGHT: f32 = 38.0;
 pub struct ControlCenter {
     pub store: Entity<AppStore>,
     focus_handle: FocusHandle,
+    main_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 
     pub current_page: usize,
@@ -237,6 +239,7 @@ impl ControlCenter {
         Self {
             store,
             focus_handle,
+            main_scroll: ScrollHandle::new(),
             _subscriptions: vec![sub_obs, sub_evt],
             current_page: 0,
             asr_advanced: false,
@@ -269,9 +272,14 @@ impl ControlCenter {
         }
     }
 
+    pub fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
     pub fn navigate(&mut self, index: usize, cx: &mut Context<Self>) {
         let clamped = index.min(NAV_ITEMS.len() - 1);
         self.current_page = clamped;
+        self.main_scroll.set_offset(point(px(0.0), px(0.0)));
         match clamped {
             1 => self.store.read(cx).call("app.refreshDevices", None),
             2 => {
@@ -762,12 +770,12 @@ impl Render for ControlCenter {
             "starting" | "running" | "paused" | "stopping"
         );
         let state_label = match runtime_state.as_str() {
-            "running" => "正在运行",
+            "running" => "运行中",
             "paused" => "已暂停",
             "starting" => "准备中",
             "stopping" => "停止中",
             "error" => "需要检查",
-            _ => "待机就绪",
+            _ => "待机",
         };
         let state_tone = match runtime_state.as_str() {
             "running" => "success",
@@ -826,11 +834,11 @@ impl Render for ControlCenter {
                         el.child(
                             div()
                                 .absolute()
-                                .left(px(-1.0))
+                                .left(px(0.0))
                                 .top(px(8.0))
                                 .w(px(3.0))
                                 .h(px(16.0))
-                                .rounded(px(1.5))
+                                .rounded_r(px(2.0))
                                 .bg(palette.accent),
                         )
                     })
@@ -863,7 +871,7 @@ impl Render for ControlCenter {
             );
         }
 
-        // Bottom live transport dock (SVG icons, zero single-char placeholders)
+        // Bottom live transport dock (always Secondary so page-level CTA stays the sole primary)
         let mut dock_actions = div().flex().items_center().gap_1p5().child(
             div().flex_1().child(button_with_icon(
                 "dock-play",
@@ -875,11 +883,7 @@ impl Render for ControlCenter {
                 } else {
                     "开始"
                 },
-                if is_running {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Primary
-                },
+                ButtonVariant::Secondary,
                 busy,
                 palette,
                 cx.listener(|this, _ev, _w, cx| {
@@ -903,9 +907,9 @@ impl Render for ControlCenter {
 
         dock_actions = dock_actions.child(icon_button(
             "dock-sub",
-            if subtitle_visible { "eye" } else { "eye_off" },
+            "subtitles",
             if subtitle_visible {
-                ButtonVariant::Primary
+                ButtonVariant::Active
             } else {
                 ButtonVariant::Secondary
             },
@@ -933,7 +937,7 @@ impl Render for ControlCenter {
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(palette.text_subtle)
+                            .text_color(palette.text_muted)
                             .child(mode_badge),
                     ),
             )
@@ -960,11 +964,16 @@ impl Render for ControlCenter {
         }
         sidebar_top = sidebar_top.child(nav_list);
 
+        let sidebar_width = if window.viewport_size().width < px(920.0) {
+            174.0
+        } else {
+            SIDEBAR_WIDTH
+        };
         let sidebar = div()
             .flex()
             .flex_col()
             .justify_between()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(sidebar_width))
             .flex_none()
             .h_full()
             .p_3()
@@ -972,7 +981,8 @@ impl Render for ControlCenter {
             .border_r_1()
             .border_color(palette.border)
             .child(sidebar_top)
-            .child(dock);
+            // Keep the sidebar mini-dock on secondary pages; Overview already hosts primary transport controls.
+            .when(self.current_page != 0, |el| el.child(dock));
 
         // Active page content
         let page_body = match self.current_page {
@@ -1047,17 +1057,88 @@ impl Render for ControlCenter {
                     .child(page_body),
             );
         } else {
+            let scroll_handle = self.main_scroll.clone();
+            let track_color = if palette.dark {
+                rgba(0xffffff0c)
+            } else {
+                rgba(0x0f172a0d)
+            };
+            let thumb_color = if palette.dark {
+                rgba(0xffffff64)
+            } else {
+                rgba(0x0f172a52)
+            };
+            let scrollbar_cue = div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(px(14.0))
+                .child(
+                    canvas(
+                        |_bounds, _window, _cx| {},
+                        move |bounds, _, window, _cx| {
+                            let max_y: f32 = scroll_handle.max_offset().y.into();
+                            if max_y <= 2.0 {
+                                return;
+                            }
+                            let view_h: f32 = bounds.size.height.into();
+                            if view_h <= 20.0 {
+                                return;
+                            }
+                            let track_bounds = Bounds::new(
+                                point(bounds.origin.x + px(4.0), bounds.origin.y + px(4.0)),
+                                size(px(6.0), px(view_h - 8.0)),
+                            );
+                            window.paint_quad(fill(track_bounds, track_color).corner_radii(px(3.0)));
+
+                            let total_h = view_h + max_y;
+                            let thumb_h =
+                                ((view_h / total_h) * (view_h - 12.0)).clamp(32.0, view_h - 12.0);
+                            let offset_y: f32 = (-scroll_handle.offset().y).into();
+                            let ratio = (offset_y / max_y).clamp(0.0, 1.0);
+                            let track_travel = (view_h - 12.0 - thumb_h).max(0.0);
+                            let top = bounds.origin.y + px(6.0 + ratio * track_travel);
+                            let thumb_bounds = Bounds::new(
+                                point(bounds.origin.x + px(4.0), top),
+                                size(px(6.0), px(thumb_h)),
+                            );
+                            window.paint_quad(fill(thumb_bounds, thumb_color).corner_radii(px(3.0)));
+                        },
+                    )
+                    .size_full(),
+                );
+
             content_col = content_col.child(
                 div()
-                    .id("main-scroll")
+                    .relative()
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .px_8()
-                    .py_6()
+                    .w_full()
                     .flex()
-                    .justify_center()
-                    .child(div().w_full().max_w(px(760.0)).pb_8().child(page_body)),
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("main-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.main_scroll)
+                            .px_8()
+                            .py_6()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w_full()
+                                    .max_w(px(760.0))
+                                    .pb_8()
+                                    .child(page_body),
+                            ),
+                    )
+                    .child(scrollbar_cue),
             );
         }
 

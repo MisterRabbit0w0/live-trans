@@ -63,6 +63,7 @@ pub struct Palette {
     pub text_muted: Rgba,
     pub text_subtle: Rgba,
     pub accent: Rgba,
+    pub accent_fg: Rgba,
     pub accent_hover: Rgba,
     pub accent_soft: Rgba,
     pub accent_muted: Rgba,
@@ -109,6 +110,14 @@ pub fn resolve_palette(
         accent_hsla.l.clamp(0.36, 0.50)
     };
     let accent: Rgba = hsla(accent_hsla.h, accent_hsla.s, accent_l, 1.0).into();
+    // High-contrast foreground for text/icons sitting on `accent_soft` tinted fills.
+    let accent_fg: Rgba = hsla(
+        accent_hsla.h,
+        (accent_hsla.s * if dark { 0.85 } else { 1.0 }).min(0.95),
+        if dark { 0.78 } else { accent_l.min(0.42) },
+        1.0,
+    )
+    .into();
     let accent_hover: Rgba = hsla(
         accent_hsla.h,
         accent_hsla.s,
@@ -138,7 +147,7 @@ pub fn resolve_palette(
         accent_hsla.h,
         accent_hsla.s,
         accent_l,
-        if dark { 0.42 } else { 0.34 },
+        if dark { 0.50 } else { 0.34 },
     )
     .into();
 
@@ -156,9 +165,10 @@ pub fn resolve_palette(
             border_strong: rgba(0xffffff26),
             hairline: rgba(0xffffff10),
             text: rgb(0xf1f5f9),
-            text_muted: rgb(0x9aa6b8),
-            text_subtle: rgb(0x68758a),
+            text_muted: rgb(0xb4c0d2),
+            text_subtle: rgb(0x8e9bb0),
             accent,
+            accent_fg,
             accent_hover,
             accent_soft,
             accent_muted,
@@ -186,6 +196,7 @@ pub fn resolve_palette(
             text_muted: rgb(0x475569),
             text_subtle: rgb(0x64748b),
             accent,
+            accent_fg,
             accent_hover,
             accent_soft,
             accent_muted,

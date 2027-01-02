@@ -3,7 +3,7 @@
 //! status dots, broadcast bilingual subtitles, and rich Markdown rendering.
 use gpui::{
     div, prelude::*, px, relative, rgb, rgba, AnyElement, ClickEvent, Div, ElementId, FontWeight,
-    SharedString, Window,
+    HighlightStyle, SharedString, StyledText, Window,
 };
 
 use crate::components::icons::icon;
@@ -12,6 +12,7 @@ use crate::theme::{mono_font_family, Palette};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonVariant {
     Primary,
+    Active,
     Secondary,
     Quiet,
     Danger,
@@ -205,6 +206,12 @@ fn button_impl(
             palette.on_accent,
             palette.accent,
         ),
+        ButtonVariant::Active => (
+            palette.accent_soft,
+            palette.accent_soft,
+            palette.accent_fg,
+            palette.accent_border,
+        ),
         ButtonVariant::Secondary => (
             palette.surface_alt,
             palette.surface_hover,
@@ -375,7 +382,7 @@ pub fn option_chips(
                     palette.border
                 })
                 .text_color(if active {
-                    palette.accent
+                    palette.accent_fg
                 } else {
                     palette.text
                 })
@@ -540,7 +547,7 @@ pub fn radio_dot(selected: bool, palette: Palette) -> Div {
         .border_color(if selected {
             palette.accent
         } else {
-            palette.border_strong
+            palette.text_subtle
         })
         .bg(if selected {
             palette.accent
@@ -729,7 +736,7 @@ pub fn subtitle_entry(
         palette.text_muted
     };
     let unstable_fg = if on_dark {
-        rgba(0x94a3b8aa)
+        rgba(0xcbd5e1d4)
     } else {
         palette.text_subtle
     };
@@ -737,25 +744,34 @@ pub fn subtitle_entry(
     let has_trans = !translation.trim().is_empty() && translation.trim() != original.trim();
 
     if show_original && !original.trim().is_empty() {
-        let committed_part = if !unstable.is_empty() && original.ends_with(unstable) {
-            original.trim_end_matches(unstable).to_string()
-        } else {
-            original.to_string()
-        };
+        let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+        if !unstable.is_empty() && original.ends_with(unstable) {
+            let mut split_at = original.len() - unstable.len();
+            // Snap mid-word Latin/numeric boundaries back to word start so words never change color mid-glyph.
+            if split_at > 0 && split_at < original.len() {
+                let bytes = original.as_bytes();
+                if bytes[split_at - 1].is_ascii_alphanumeric() && bytes[split_at].is_ascii_alphanumeric() {
+                    while split_at > 0 && bytes[split_at - 1].is_ascii_alphanumeric() {
+                        split_at -= 1;
+                    }
+                }
+            }
+            highlights.push((
+                split_at..original.len(),
+                HighlightStyle {
+                    color: Some(unstable_fg.into()),
+                    ..Default::default()
+                },
+            ));
+        }
         let mut orig_line = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
+            .w_full()
+            .min_w(px(0.0))
             .text_size(px(if has_trans { orig_size } else { font_size }))
-            .text_color(if has_trans { secondary_fg } else { primary_fg });
+            .text_color(if has_trans { secondary_fg } else { primary_fg })
+            .child(StyledText::new(original.to_string()).with_highlights(highlights));
         if centered {
-            orig_line = orig_line.justify_center();
-        }
-        if !committed_part.is_empty() {
-            orig_line = orig_line.child(committed_part);
-        }
-        if !unstable.is_empty() {
-            orig_line = orig_line.child(div().text_color(unstable_fg).child(unstable.to_string()));
+            orig_line = orig_line.text_center();
         }
         col = col.child(orig_line);
     }
@@ -797,36 +813,38 @@ pub fn subtitle_entry(
     col
 }
 
-/// Render inline `**bold**` segments cleanly without leaving raw markdown syntax.
+/// Render inline `**bold**` segments with native GPUI text wrapping (no flex-row clipping).
 fn inline_md_line(text: &str, palette: Palette) -> Div {
-    let mut row = div()
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .text_size(px(13.5))
-        .line_height(px(21.0))
-        .text_color(palette.text);
+    let mut plain = String::with_capacity(text.len());
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    let bold_style = HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        color: Some(palette.text.into()),
+        ..Default::default()
+    };
     for (idx, seg) in text.split("**").enumerate() {
         if seg.is_empty() {
             continue;
         }
+        let start = plain.len();
+        plain.push_str(seg);
+        let end = plain.len();
         if idx % 2 == 1 {
-            row = row.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.text)
-                    .child(seg.to_string()),
-            );
-        } else {
-            row = row.child(seg.to_string());
+            highlights.push((start..end, bold_style));
         }
     }
-    row
+    div()
+        .w_full()
+        .min_w(px(0.0))
+        .text_size(px(13.5))
+        .line_height(px(21.5))
+        .text_color(palette.text)
+        .child(StyledText::new(plain).with_highlights(highlights))
 }
 
 /// Structured Markdown document renderer for AI meeting summaries.
 pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
-    let mut col = div().flex().flex_col().gap_1p5();
+    let mut col = div().w_full().min_w(px(0.0)).flex().flex_col().gap_1p5();
     let mut in_code = false;
     let mut code_buf: Vec<String> = Vec::new();
 
@@ -836,6 +854,8 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
             if in_code {
                 col = col.child(
                     div()
+                        .w_full()
+                        .min_w(px(0.0))
                         .my_1()
                         .p_3()
                         .rounded(px(7.0))
@@ -869,6 +889,8 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
         if let Some(h1) = line.strip_prefix("# ") {
             col = col.child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
                     .pt_2()
                     .pb_0p5()
                     .text_size(px(16.0))
@@ -879,6 +901,8 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
         } else if let Some(h2) = line.strip_prefix("## ") {
             col = col.child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
                     .pt_2p5()
                     .pb_0p5()
                     .text_size(px(14.0))
@@ -889,6 +913,8 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
         } else if let Some(h3) = line.strip_prefix("### ") {
             col = col.child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
                     .pt_1p5()
                     .text_size(px(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -898,6 +924,8 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
         } else if let Some(quote) = line.trim_start().strip_prefix("> ") {
             col = col.child(
                 div()
+                    .w_full()
+                    .min_w(px(0.0))
                     .pl_3()
                     .py_1()
                     .border_l_2()
@@ -911,22 +939,65 @@ pub fn markdown_view(markdown: &str, palette: Palette) -> Div {
             .strip_prefix("- ")
             .or_else(|| line.trim_start().strip_prefix("* "))
         {
-            col = col.child(
-                div()
+            if let Some(task) = bullet
+                .strip_prefix("[ ] ")
+                .or_else(|| bullet.strip_prefix("[x] "))
+                .or_else(|| bullet.strip_prefix("[X] "))
+            {
+                let done = bullet.starts_with("[x]") || bullet.starts_with("[X]");
+                let mut box_el = div()
+                    .mt(px(4.0))
+                    .size(px(14.0))
+                    .rounded(px(3.5))
+                    .flex_none()
                     .flex()
-                    .items_start()
-                    .gap_2()
-                    .pl_1()
-                    .child(
-                        div()
-                            .pt(px(8.0))
-                            .size(px(4.5))
-                            .rounded(px(2.5))
-                            .flex_none()
-                            .bg(palette.accent),
-                    )
-                    .child(div().flex_1().min_w(px(0.0)).child(inline_md_line(bullet, palette))),
-            );
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(if done {
+                        palette.accent
+                    } else {
+                        palette.text_subtle
+                    })
+                    .bg(if done {
+                        palette.accent
+                    } else {
+                        rgba(0x00000000)
+                    });
+                if done {
+                    box_el = box_el.child(icon("check", 10.0, rgb(0xffffff)));
+                }
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_start()
+                        .gap_2p5()
+                        .pl_0p5()
+                        .child(box_el)
+                        .child(div().flex_1().min_w(px(0.0)).child(inline_md_line(task, palette))),
+                );
+            } else {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_start()
+                        .gap_2p5()
+                        .pl_1()
+                        .child(
+                            div()
+                                .mt(px(8.5))
+                                .size(px(5.0))
+                                .rounded(px(3.0))
+                                .flex_none()
+                                .bg(palette.accent),
+                        )
+                        .child(div().flex_1().min_w(px(0.0)).child(inline_md_line(bullet, palette))),
+                );
+            }
         } else {
             col = col.child(inline_md_line(line, palette));
         }

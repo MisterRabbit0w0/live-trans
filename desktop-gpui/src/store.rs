@@ -19,6 +19,9 @@ pub enum StoreEvent {
         click_through: bool,
         subtitle_opacity: f64,
         subtitle_width: f64,
+        subtitle_font_size: f64,
+        subtitle_max_lines: usize,
+        subtitle_show_original: bool,
     },
     SummaryEvent {
         name: String,
@@ -79,8 +82,13 @@ impl AppStore {
     }
 
     fn emit_shell_sync(&self, cx: &mut Context<Self>) {
-        let opacity = crate::state::read_f64(&self.state.app.committed, "subtitle.opacity", 0.75);
-        let width = crate::state::read_f64(&self.state.app.committed, "subtitle.width", 900.0);
+        let c = &self.state.app.committed;
+        let opacity = crate::state::read_f64(c, "subtitle.opacity", 0.75);
+        let width = crate::state::read_f64(c, "subtitle.width", 900.0);
+        let font_size = crate::state::read_f64(c, "subtitle.font_size", 22.0);
+        let max_lines = (crate::state::read_f64(c, "subtitle.max_lines", 3.0).round() as usize)
+            .clamp(1, 10);
+        let show_original = crate::state::read_bool(c, "subtitle.show_original", true);
         cx.emit(StoreEvent::SyncShell {
             state: self.state.app.state.clone(),
             busy: self.state.app.busy,
@@ -88,6 +96,9 @@ impl AppStore {
             click_through: self.state.app.subtitle_click_through,
             subtitle_opacity: opacity,
             subtitle_width: width,
+            subtitle_font_size: font_size,
+            subtitle_max_lines: max_lines,
+            subtitle_show_original: show_original,
         });
     }
 

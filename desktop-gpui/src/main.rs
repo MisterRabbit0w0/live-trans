@@ -41,10 +41,40 @@ struct WindowRegistry {
     opening_overlay: bool,
 }
 
-fn subtitle_window_options(width: f64, opacity: f64, cx: &App) -> WindowOptions {
+fn subtitle_window_height(max_lines: usize, font_size: f64, show_original: bool) -> f32 {
+    let fs = font_size.clamp(10.0, 48.0) as f32;
+    let orig_h = if show_original {
+        (fs * 0.72).max(11.5) * 1.45
+    } else {
+        0.0
+    };
+    let trans_h = fs * 1.55;
+    let per_entry = orig_h + trans_h + if show_original { 6.0 } else { 2.0 };
+    let gaps = max_lines.saturating_sub(1) as f32 * 10.0;
+    // Symmetric 18px top + 18px bottom padding plus safety cushion for multi-script ascenders.
+    (max_lines.clamp(1, 10) as f32 * per_entry + gaps + 46.0).clamp(112.0, 520.0)
+}
+
+fn subtitle_window_options(
+    width: f64,
+    height: f32,
+    opacity: f64,
+    cx: &App,
+) -> WindowOptions {
     let w = width.clamp(300.0, 2400.0) as f32;
-    let h = 168.0f32;
-    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let h = height;
+    let bounds = cx
+        .primary_display()
+        .map(|display| {
+            let vis = display.visible_bounds();
+            let clamped_w = px(w).min(vis.size.width - px(32.0)).max(px(300.0));
+            let clamped_h = px(h).min(vis.size.height - px(32.0));
+            let origin_x = vis.origin.x + (vis.size.width - clamped_w) * 0.5;
+            let origin_y = (vis.origin.y + vis.size.height - clamped_h - px(52.0))
+                .max(vis.origin.y + px(16.0));
+            Bounds::new(point(origin_x, origin_y), size(clamped_w, clamped_h))
+        })
+        .unwrap_or_else(|| Bounds::centered(None, size(px(w), px(h)), cx));
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -136,7 +166,11 @@ fn main() {
                     core_close.call_detached("app.requestQuit", None);
                     false
                 });
-                cx.new(|cx| ControlCenter::new(store_for_main, cx))
+                cx.new(|cx| {
+                    let view = ControlCenter::new(store_for_main, cx);
+                    view.focus_root(window, cx);
+                    view
+                })
             });
             cx.spawn(async move |_cx| {
                 if let Ok(handle) = open_main.await {
@@ -168,12 +202,20 @@ fn main() {
                         click_through,
                         subtitle_opacity,
                         subtitle_width,
+                        subtitle_font_size,
+                        subtitle_max_lines,
+                        subtitle_show_original,
                     } => {
                         if let Some(t) = &tray_sub {
                             t.sync(state, *busy, *subtitle_visible, *click_through);
                         }
                         let existing = windows_sub.borrow().overlay;
                         let opening = windows_sub.borrow().opening_overlay;
+                        let target_h = subtitle_window_height(
+                            *subtitle_max_lines,
+                            *subtitle_font_size,
+                            *subtitle_show_original,
+                        );
                         if *subtitle_visible {
                             if let Some(handle) = existing {
                                 let w = subtitle_width.clamp(300.0, 2400.0) as f32;
@@ -183,12 +225,13 @@ fn main() {
                                         *click_through,
                                         *subtitle_opacity > 0.05,
                                     );
-                                    window.resize(size(px(w), px(168.0)));
+                                    window.resize(size(px(w), px(target_h)));
                                 });
                             } else if !opening {
                                 windows_sub.borrow_mut().opening_overlay = true;
                                 let opts = subtitle_window_options(
                                     *subtitle_width,
+                                    target_h,
                                     *subtitle_opacity,
                                     cx,
                                 );

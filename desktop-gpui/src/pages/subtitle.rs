@@ -1,6 +1,9 @@
 //! Page 4 — Subtitle appearance: cinematic 3-backdrop live stage preview, instant
 //! click-through lock, and interactive draggable sliders for size, lines, opacity, and width.
-use gpui::{div, prelude::*, px, rgb, rgba, Context, FontWeight, Window};
+use gpui::{
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, rgba, size,
+    Bounds, Context, FontWeight, Window,
+};
 use serde_json::json;
 
 use crate::app_view::ControlCenter;
@@ -10,7 +13,7 @@ use crate::components::widgets::{
     surface_group, toggle_row, ButtonVariant,
 };
 use crate::state::{read_bool, read_f64};
-use crate::theme::{mono_font_family, Palette};
+use crate::theme::{resolve_palette, Palette};
 
 pub fn render(
     view: &mut ControlCenter,
@@ -31,15 +34,21 @@ pub fn render(
     let subtitle_visible = app.subtitle_visible;
     let is_transparent = opacity <= 0.05;
 
+    let stage_is_light = view.subtitle_preview_backdrop == "light";
+    let stage_palette = resolve_palette(
+        if stage_is_light { "light" } else { "dark" },
+        "system",
+        gpui::WindowAppearance::Dark,
+    );
     let stage_bg = match view.subtitle_preview_backdrop.as_str() {
         "video" => rgb(0x1b3048),
         "light" => rgb(0xe8eef5),
         _ => rgb(0x0b0e14),
     };
-    let stage_meta_fg = if view.subtitle_preview_backdrop == "light" {
+    let stage_meta_fg = if stage_is_light {
         rgb(0x475569)
     } else {
-        rgba(0xcbd5e199)
+        rgba(0xe2e8f0d9)
     };
     let box_alpha = if is_transparent {
         0u32
@@ -49,11 +58,113 @@ pub fn render(
     let sample_box_bg = rgba(0x070a1000 | box_alpha);
     let sample_on_dark = !(is_transparent && view.subtitle_preview_backdrop == "light");
 
+    let preview_samples: &[(&str, &str, &str, bool, bool)] = &[
+        (
+            "Welcome everyone to the Q1 latency review.",
+            "欢迎大家参加第一季度延迟评审会。",
+            "",
+            false,
+            false,
+        ),
+        (
+            "The next keynote begins in five minutes.",
+            "下一场主题演讲将在五分钟后开始。",
+            "",
+            false,
+            false,
+        ),
+        (
+            "次の議題に移りましょう。",
+            "我们进入下一个议题。",
+            "",
+            false,
+            false,
+        ),
+        (
+            "And now let's switch to the live demo…",
+            "现在切到现场演示",
+            "live demo…",
+            true,
+            true,
+        ),
+    ];
+    let visible_preview_count = (max_lines.round() as usize).clamp(1, preview_samples.len());
+    let start_sample = preview_samples.len().saturating_sub(visible_preview_count);
+    let preview_fs = (font_size as f32 * 0.74).clamp(12.5, 22.0);
+    let mut sample_box = div()
+        .w_full()
+        .max_w(px(620.0))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_4()
+        .py_2()
+        .rounded(px(10.0))
+        .bg(sample_box_bg)
+        .border_1()
+        .border_color(if is_transparent {
+            rgba(0x00000000)
+        } else {
+            rgba(0xffffff28)
+        });
+    for &(orig, trans, unstable, draft, streaming) in &preview_samples[start_sample..] {
+        sample_box = sample_box.child(subtitle_entry(
+            orig,
+            trans,
+            unstable,
+            show_original,
+            preview_fs,
+            draft,
+            streaming,
+            sample_on_dark,
+            true,
+            palette,
+        ));
+    }
+
+    let is_video_backdrop = view.subtitle_preview_backdrop == "video";
+    let video_scene = canvas(
+        |_bounds, _window, _cx| {},
+        move |bounds, _, window, _cx| {
+            // Multi-tone simulated video frame with dark shadow left & bright sunlit highlight right
+            // below the top switcher bar so 75% translucency is clearly testable.
+            let sky_grad = linear_gradient(
+                115.0,
+                linear_color_stop(rgb(0x132238), 0.0),
+                linear_color_stop(rgb(0x4b7cb0), 0.62),
+            );
+            window.paint_quad(fill(bounds, sky_grad));
+            let warm_panel = Bounds::new(
+                point(
+                    bounds.origin.x + bounds.size.width * 0.56,
+                    bounds.origin.y + bounds.size.height * 0.25,
+                ),
+                size(bounds.size.width * 0.40, bounds.size.height * 0.68),
+            );
+            let warm_grad = linear_gradient(
+                145.0,
+                linear_color_stop(rgba(0xf3d7b3cc), 0.0),
+                linear_color_stop(rgba(0x94b8dc44), 1.0),
+            );
+            window.paint_quad(fill(warm_panel, warm_grad).corner_radii(px(14.0)));
+            let floor_strip = Bounds::new(
+                point(
+                    bounds.origin.x,
+                    bounds.origin.y + bounds.size.height * 0.68,
+                ),
+                size(bounds.size.width, bounds.size.height * 0.32),
+            );
+            window.paint_quad(fill(floor_strip, rgba(0x0b15267a)));
+        },
+    )
+    .absolute()
+    .inset_0();
+
     let view_backdrop = cx.entity().clone();
     let preview_stage = div()
         .relative()
         .w_full()
-        .min_h(px(210.0))
+        .min_h(px(140.0))
         .rounded(px(12.0))
         .bg(stage_bg)
         .border_1()
@@ -62,9 +173,11 @@ pub fn render(
         .flex()
         .flex_col()
         .justify_between()
-        .p_4()
+        .p_3()
+        .when(is_video_backdrop, |el| el.child(video_scene))
         .child(
             div()
+                .relative()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -83,17 +196,21 @@ pub fn render(
                         )
                         .child(
                             div()
-                                .font_family(mono_font_family())
-                                .text_size(px(11.0))
+                                .text_size(px(11.5))
                                 .text_color(stage_meta_fg)
-                                .child(format!("{:.0}px · {:.0}%", width, (opacity * 100.0).round())),
+                                .child(format!(
+                                    "{:.0}px · {:.0} 条 · {:.0}%",
+                                    width,
+                                    max_lines,
+                                    (opacity * 100.0).round()
+                                )),
                         ),
                 )
                 .child(segmented_control(
                     "sub-backdrop",
                     &[("暗场", "dark"), ("视频画面", "video"), ("浅色页面", "light")],
                     &view.subtitle_preview_backdrop,
-                    palette,
+                    stage_palette,
                     move |val, _w, cx| {
                         view_backdrop.update(cx, |this, cx| {
                             this.subtitle_preview_backdrop = val;
@@ -104,52 +221,12 @@ pub fn render(
         )
         .child(
             div()
+                .relative()
                 .w_full()
-                .pt_6()
+                .pt_3()
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(620.0))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .px_5()
-                        .py_3p5()
-                        .rounded(px(10.0))
-                        .bg(sample_box_bg)
-                        .border_1()
-                        .border_color(if is_transparent {
-                            rgba(0x00000000)
-                        } else {
-                            rgba(0xffffff22)
-                        })
-                        .child(subtitle_entry(
-                            "The next keynote begins in five minutes.",
-                            "下一场主题演讲将在五分钟后开始。",
-                            "",
-                            show_original,
-                            font_size as f32,
-                            false,
-                            false,
-                            sample_on_dark,
-                            true,
-                            palette,
-                        ))
-                        .child(subtitle_entry(
-                            "And now let's switch to the live demo…",
-                            "现在切到现场演示",
-                            "live demo…",
-                            show_original,
-                            font_size as f32,
-                            true,
-                            true,
-                            sample_on_dark,
-                            true,
-                            palette,
-                        )),
-                ),
+                .child(sample_box),
         );
 
     let s_orig = view.store.clone();
@@ -188,12 +265,12 @@ pub fn render(
         .child(slider_row(
             "sub-font",
             "字幕字号",
-            format!("{:.0} px", font_size),
+            format!("{:.0}px", font_size),
             font_size,
             10.0,
             48.0,
             2.0,
-            Some("悬浮窗上 Ctrl + 滚轮也可缩放"),
+            None,
             palette,
             move |next, _w, cx| {
                 s_fs.update(cx, |s, cx| {
@@ -225,7 +302,7 @@ pub fn render(
             if is_transparent {
                 "透明".to_string()
             } else {
-                format!("{:.0} %", (opacity * 100.0).round())
+                format!("{:.0}%", (opacity * 100.0).round())
             },
             opacity,
             0.0,
@@ -243,7 +320,7 @@ pub fn render(
         .child(slider_row(
             "sub-width",
             "悬浮窗宽度",
-            format!("{:.0} px", width),
+            format!("{:.0}px", width),
             width,
             300.0,
             2400.0,
@@ -260,17 +337,21 @@ pub fn render(
     div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_2p5()
         .child(
             page_header("字幕外观", palette).child(button_with_icon(
                 "sub-toggle-overlay",
-                if subtitle_visible { "eye_off" } else { "eye" },
+                "subtitles",
                 if subtitle_visible {
-                    "隐藏悬浮窗"
+                    "隐藏悬浮字幕"
                 } else {
-                    "显示悬浮窗"
+                    "显示悬浮字幕"
                 },
-                ButtonVariant::Secondary,
+                if subtitle_visible {
+                    ButtonVariant::Active
+                } else {
+                    ButtonVariant::Secondary
+                },
                 false,
                 palette,
                 cx.listener(|this, _ev, _w, cx| {

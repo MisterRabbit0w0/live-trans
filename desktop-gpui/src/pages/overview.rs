@@ -64,7 +64,9 @@ pub fn render(
     let audio_level = store.audio_level;
     let recent_rows = store.subtitles.clone();
     let finalized_count = recent_rows.iter().filter(|r| !r.draft).count();
-    let status_title = if app.status_title.is_empty() {
+    let status_title = if app.state == "idle" {
+        "实时控制台".to_string()
+    } else if app.status_title.is_empty() {
         "待机就绪".to_string()
     } else {
         app.status_title.clone()
@@ -134,10 +136,10 @@ pub fn render(
 
     transport_right = transport_right.child(button_with_icon(
         "ov-toggle-sub",
-        if subtitle_visible { "eye" } else { "eye_off" },
-        if subtitle_visible { "悬浮字幕" } else { "显示字幕" },
+        "subtitles",
+        if subtitle_visible { "隐藏悬浮字幕" } else { "显示悬浮字幕" },
         if subtitle_visible {
-            ButtonVariant::Primary
+            ButtonVariant::Active
         } else {
             ButtonVariant::Secondary
         },
@@ -276,7 +278,7 @@ pub fn render(
                 FontWeight::NORMAL
             })
             .text_color(if on {
-                palette.accent
+                palette.accent_fg
             } else {
                 palette.text_muted
             })
@@ -292,16 +294,16 @@ pub fn render(
                     this.store.read(cx).call(method, None);
                 }))
             })
-            .child(
+            .child(if on {
+                icon("check", 12.0, palette.accent_fg).into_any_element()
+            } else {
                 div()
-                    .size(px(6.0))
-                    .rounded(px(3.0))
-                    .bg(if on {
-                        palette.accent
-                    } else {
-                        palette.text_subtle
-                    }),
-            )
+                    .size(px(8.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(palette.text_subtle)
+                    .into_any_element()
+            })
             .child(label)
     };
 
@@ -456,24 +458,11 @@ pub fn render(
                     .text_size(px(12.5))
                     .text_color(palette.text_subtle)
                     .child(if is_running {
-                        "识别原文与译文将逐句流入此处"
+                        "识别原文与译文将逐句流入此处".to_string()
                     } else {
-                        "点击上方「开始」捕获音频并实时翻译"
+                        format!("点击右上角「{primary_label}」捕获系统或应用声音")
                     }),
             )
-            .when(!is_running && !busy, |el| {
-                el.child(div().pt_1().child(button_with_icon(
-                    "ov-empty-start",
-                    "play",
-                    primary_label,
-                    ButtonVariant::Primary,
-                    busy,
-                    palette,
-                    cx.listener(|this, _ev, _w, cx| {
-                        this.store.read(cx).call("app.togglePause", None);
-                    }),
-                )))
-            })
             .into_any_element()
     } else {
         let mut rows_col = div()

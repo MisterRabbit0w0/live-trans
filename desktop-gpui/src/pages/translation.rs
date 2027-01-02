@@ -33,7 +33,14 @@ pub fn render(
             .settings
             .target_languages
             .iter()
-            .map(|c| (c.label.clone(), c.value.clone()))
+            .map(|c| {
+                let label = match c.label.as_str() {
+                    "中文（简体）" => "简体中文".to_string(),
+                    "中文（繁体）" => "繁体中文".to_string(),
+                    _ => c.label.clone(),
+                };
+                (label, c.value.clone())
+            })
             .collect();
         (
             store.state.settings.draft.clone(),
@@ -190,6 +197,38 @@ pub fn render(
     // Local CTranslate2 unified catalog section (`local` & `hybrid`)
     if backend == "local" || backend == "hybrid" {
         let dev_for_refresh = local_device.clone();
+        let engine_opts_group = surface_group(palette)
+            .child(setting_row(
+                "本地计算设备",
+                None,
+                palette,
+                segmented_control(
+                    "mt-local-dev",
+                    &[("自动", "auto"), ("CPU", "cpu"), ("CUDA", "cuda")],
+                    &local_device,
+                    palette,
+                    move |val, _w, cx| {
+                        s_ld.update(cx, |s, cx| {
+                            s.set_setting("translate.local_device", json!(val.clone()), cx);
+                            s.call("translate.models.refresh", Some(json!({ "device": val })));
+                        });
+                    },
+                ),
+            ))
+            .child(hairline(palette))
+            .child(toggle_row(
+                "mt-draft-tr",
+                "句中草稿同步翻译（含日/韩 SOV 防翻转）",
+                None,
+                draft_translate,
+                palette,
+                move |val, _w, cx| {
+                    s_dt.update(cx, |s, cx| {
+                        s.set_setting("translate.draft_translate", json!(val), cx)
+                    });
+                },
+            ));
+
         let local_header = div()
             .flex()
             .items_center()
@@ -200,7 +239,7 @@ pub fn render(
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.text_muted)
-                    .child("本地 CTranslate2 引擎"),
+                    .child("本地翻译模型"),
             )
             .child(
                 div()
@@ -234,42 +273,17 @@ pub fn render(
                     )),
             );
 
-        let mut local_group = surface_group(palette)
-            .child(setting_row(
-                "本地计算设备",
-                None,
-                palette,
-                segmented_control(
-                    "mt-local-dev",
-                    &[("自动", "auto"), ("CPU", "cpu"), ("CUDA", "cuda")],
-                    &local_device,
-                    palette,
-                    move |val, _w, cx| {
-                        s_ld.update(cx, |s, cx| {
-                            s.set_setting("translate.local_device", json!(val.clone()), cx);
-                            s.call("translate.models.refresh", Some(json!({ "device": val })));
-                        });
-                    },
-                ),
-            ))
-            .child(hairline(palette))
-            .child(toggle_row(
-                "mt-draft-tr",
-                "句中草稿同步翻译（含日/韩 SOV 防翻转）",
-                None,
-                draft_translate,
-                palette,
-                move |val, _w, cx| {
-                    s_dt.update(cx, |s, cx| {
-                        s.set_setting("translate.draft_translate", json!(val), cx)
-                    });
-                },
-            ))
-            .child(hairline(palette));
+        let mut local_group = surface_group(palette);
 
         // Row 0: Auto local model
         let auto_sel = local_model == "auto";
         let s_auto = view.store.clone();
+        let any_installed = !tm.installed_names.is_empty();
+        let rec_spec = tm.catalog.iter().find(|c| c.name == tm.recommended);
+        let rec_can_download = rec_spec
+            .map(|c| c.downloadable && !c.installed)
+            .unwrap_or(false);
+        let rec_dl_name = tm.recommended.clone();
         local_group = local_group.child(
             div()
                 .id("mt-local-auto")
@@ -277,9 +291,10 @@ pub fn render(
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .min_h(px(46.0))
+                .min_h(px(48.0))
                 .px_4()
                 .py_2()
+                .rounded_t(px(9.0))
                 .bg(if auto_sel {
                     palette.accent_soft
                 } else {
@@ -319,18 +334,46 @@ pub fn render(
                                         .text_color(palette.text_subtle)
                                         .child(if tm.recommended.is_empty() {
                                             "优先选用已安装的高质量模型".to_string()
-                                        } else {
+                                        } else if any_installed {
                                             format!("默认档位：{}", tm.recommended)
+                                        } else {
+                                            format!("将选用：{}（未下载）", tm.recommended)
                                         }),
                                 ),
                         ),
-                ),
+                )
+                .child(if any_installed {
+                    status_dot("就绪", "success", palette).into_any_element()
+                } else if rec_can_download && tm.state != "downloading" {
+                    button_with_icon(
+                        "mt-dl-rec",
+                        "download",
+                        format!("下载 {}", rec_dl_name),
+                        ButtonVariant::Primary,
+                        tm.busy || !tm.writable,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.store.read(cx).call(
+                                "translate.models.download",
+                                Some(json!({ "name": rec_dl_name })),
+                            );
+                        }),
+                    )
+                } else {
+                    div().into_any_element()
+                }),
         );
 
         // Catalog rows (click row to select + inline download/delete/progress)
+        let has_custom = tm
+            .installed_names
+            .iter()
+            .any(|n| !tm.catalog.iter().any(|c| &c.name == n));
+        let has_tail_err = errors.get("translate.local_model").is_some() || !tm.error.is_empty();
         for (idx, item) in tm.catalog.iter().enumerate() {
             local_group = local_group.child(hairline(palette));
             let is_sel = local_model == item.name;
+            let is_last = idx + 1 == tm.catalog.len() && !has_custom && !has_tail_err;
             let name_pick = item.name.clone();
             let name_dl = item.name.clone();
             let name_del = item.name.clone();
@@ -398,7 +441,7 @@ pub fn render(
                 button_with_icon(
                     ("mt-cat-dir", idx),
                     "folder",
-                    "导入目录",
+                    "导入",
                     ButtonVariant::Secondary,
                     false,
                     palette,
@@ -417,6 +460,7 @@ pub fn render(
                 .gap_2()
                 .px_4()
                 .py_2()
+                .when(is_last, |el| el.rounded_b(px(9.0)))
                 .bg(if is_sel {
                     palette.accent_soft
                 } else {
@@ -462,15 +506,15 @@ pub fn render(
                                                     FontWeight::MEDIUM
                                                 })
                                                 .text_color(palette.text)
-                                                .child(item.label.clone()),
+                                                .child(clean_model_label(&item.label, item.downloadable)),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(11.5))
                                                 .text_color(palette.text_subtle)
-                                                .child(format!(
-                                                    "{} · {}",
-                                                    item.languages, item.size_hint
+                                                .child(clean_model_subtitle(
+                                                    &item.languages,
+                                                    &item.size_hint,
                                                 )),
                                         ),
                                 ),
@@ -565,7 +609,10 @@ pub fn render(
                 .child(div().px_4().py_2().text_size(px(12.0)).text_color(palette.danger).child(tm.error.clone()));
         }
 
-        col = col.child(local_header).child(local_group);
+        col = col
+            .child(engine_opts_group)
+            .child(local_header)
+            .child(local_group);
     }
 
     // OpenAI-compatible external endpoint (`openai` & `hybrid`)
@@ -751,4 +798,42 @@ pub fn render(
 
     col.child(section_heading("风格与术语", palette))
         .child(style_group)
+}
+
+/// Strip redundant import suffixes when the row already displays an explicit「导入」button.
+fn clean_model_label(label: &str, downloadable: bool) -> String {
+    if downloadable {
+        return label.to_string();
+    }
+    label
+        .trim()
+        .trim_end_matches("（Colab 导入）")
+        .trim_end_matches("（需手动导入）")
+        .trim_end_matches("(Colab 导入)")
+        .trim_end_matches("(需手动导入)")
+        .trim()
+        .to_string()
+}
+
+/// Keep model catalog metadata concise (<= 2 crisp facts, no repetitive import instructions).
+fn clean_model_subtitle(languages: &str, size_hint: &str) -> String {
+    let mut parts: Vec<&str> = languages
+        .split('·')
+        .map(str::trim)
+        .filter(|seg| {
+            !seg.is_empty()
+                && !seg.contains("导入")
+                && !seg.contains("Colab")
+                && !seg.contains("需转换")
+        })
+        .take(2)
+        .collect();
+    let size = size_hint.trim();
+    if !size.is_empty() {
+        if parts.len() >= 2 {
+            parts.truncate(1);
+        }
+        parts.push(size);
+    }
+    parts.join(" · ")
 }

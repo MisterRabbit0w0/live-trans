@@ -92,6 +92,7 @@ pub fn render(
 
     let mut target_group = surface_group(palette);
     if mode == "system" {
+        let last_idx = devices.len().saturating_sub(1);
         for (idx, (label, val)) in devices.iter().enumerate() {
             if idx > 0 {
                 target_group = target_group.child(hairline(palette));
@@ -99,21 +100,28 @@ pub fn render(
             let selected = *val == device;
             let val_s = val.clone();
             let s_dev = view.store.clone();
+            let mut row = div()
+                .id(("audio-dev-row", idx))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .min_h(px(42.0))
+                .px_4()
+                .py_2()
+                .bg(if selected {
+                    palette.accent_soft
+                } else {
+                    rgba(0x00000000)
+                });
+            if idx == 0 {
+                row = row.rounded_t(px(9.0));
+            }
+            if idx == last_idx && dev_err.is_none() {
+                row = row.rounded_b(px(9.0));
+            }
             target_group = target_group.child(
-                div()
-                    .id(("audio-dev-row", idx))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .min_h(px(42.0))
-                    .px_4()
-                    .py_2()
-                    .bg(if selected {
-                        palette.accent_soft
-                    } else {
-                        rgba(0x00000000)
-                    })
+                row
                     .hover(move |s| {
                         if selected {
                             s
@@ -143,8 +151,7 @@ pub fn render(
                                     .text_color(palette.text)
                                     .child(label.clone()),
                             ),
-                    )
-                    .when(selected, |el| el.child(icon("check", 14.0, palette.accent))),
+                    ),
             );
         }
         if let Some(err) = dev_err {
@@ -161,21 +168,25 @@ pub fn render(
                 let selected = *val == process_name;
                 let val_s = val.clone();
                 let s_proc = view.store.clone();
+                let mut row = div()
+                    .id(("audio-proc-row", idx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .min_h(px(40.0))
+                    .px_4()
+                    .py_2()
+                    .bg(if selected {
+                        palette.accent_soft
+                    } else {
+                        rgba(0x00000000)
+                    });
+                if idx == 0 {
+                    row = row.rounded_t(px(9.0));
+                }
                 target_group = target_group.child(
-                    div()
-                        .id(("audio-proc-row", idx))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .min_h(px(40.0))
-                        .px_4()
-                        .py_2()
-                        .bg(if selected {
-                            palette.accent_soft
-                        } else {
-                            rgba(0x00000000)
-                        })
+                    row
                         .hover(move |s| {
                             if selected {
                                 s
@@ -205,8 +216,7 @@ pub fn render(
                                         .text_color(palette.text)
                                         .child(label.clone()),
                                 ),
-                        )
-                        .when(selected, |el| el.child(icon("check", 14.0, palette.accent))),
+                        ),
                 );
             }
             target_group = target_group.child(hairline(palette));
@@ -252,11 +262,69 @@ pub fn render(
         .child(target_group);
 
     if !discovery_error.is_empty() {
+        let mode_msg = if mode == "system" {
+            let parts: Vec<&str> = discovery_error
+                .split('；')
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains("软件列表") && !s.contains("进程名"))
+                .collect();
+            if parts.is_empty() {
+                "无法枚举系统输出设备，当前仍可使用「默认输出设备」捕获。".to_string()
+            } else {
+                format!("{}，当前仍可使用「默认输出设备」捕获。", parts.join("；"))
+            }
+        } else {
+            let parts: Vec<&str> = discovery_error
+                .split('；')
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.contains("输出设备"))
+                .collect();
+            if parts.is_empty() {
+                discovery_error.clone()
+            } else {
+                parts.join("；")
+            }
+        };
         page = page.child(
             div()
-                .text_size(px(12.0))
-                .text_color(palette.danger)
-                .child(discovery_error),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3p5()
+                .py_2p5()
+                .rounded(px(8.0))
+                .bg(palette.danger_soft)
+                .border_1()
+                .border_color(palette.danger)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon("alert", 14.0, palette.danger))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(12.5))
+                                .text_color(palette.danger)
+                                .child(mode_msg),
+                        ),
+                )
+                .child(button_with_icon(
+                    "audio-err-retry",
+                    "refresh",
+                    "重试",
+                    ButtonVariant::Secondary,
+                    refreshing,
+                    palette,
+                    cx.listener(|this, _ev, _w, cx| {
+                        this.store.read(cx).call("app.refreshDevices", None);
+                    }),
+                )),
         );
     }
 

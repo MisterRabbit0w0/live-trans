@@ -205,14 +205,25 @@ pub fn slider_row(
         }
     }
 
+    let is_ascii_val = display_value.is_ascii();
+    let mut readout = div()
+        .min_w(px(56.0))
+        .flex()
+        .justify_end()
+        .text_size(px(12.0))
+        .text_color(palette.text_muted);
+    if is_ascii_val {
+        readout = readout.font_family(mono_font_family());
+    }
+
     div()
         .flex()
         .items_center()
         .justify_between()
         .gap_4()
-        .min_h(px(44.0))
+        .min_h(px(40.0))
         .px_4()
-        .py_2()
+        .py_1p5()
         .child(label_col)
         .child(
             div()
@@ -223,16 +234,7 @@ pub fn slider_row(
                 .child(dec_btn)
                 .child(track)
                 .child(inc_btn)
-                .child(
-                    div()
-                        .min_w(px(62.0))
-                        .flex()
-                        .justify_end()
-                        .font_family(mono_font_family())
-                        .text_size(px(12.0))
-                        .text_color(palette.text_muted)
-                        .child(display_value),
-                ),
+                .child(readout.child(display_value)),
         )
 }
 

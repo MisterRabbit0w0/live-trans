@@ -105,69 +105,62 @@ pub fn render(
 
     // Accent color swatches: crisp circular discs with white check on active swatch
     let mut swatches = div().flex().items_center().gap_2();
-    let sys_active = accent == "system";
-    let store_sys = view.store.clone();
-    swatches = swatches.child(
-        div()
-            .id("accent-system")
-            .px_2p5()
-            .h(px(24.0))
-            .rounded(px(12.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(if sys_active {
-                palette.accent
-            } else {
-                palette.surface_alt
-            })
-            .border_1()
-            .border_color(if sys_active {
-                palette.accent
-            } else {
-                palette.border_strong
-            })
-            .text_size(px(11.5))
-            .font_weight(if sys_active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(if sys_active {
-                palette.on_accent
-            } else {
-                palette.text_muted
-            })
-            .on_click(move |_ev, _w, cx| {
-                store_sys.update(cx, |s, cx| s.set_setting("ui.accent", json!("system"), cx));
-            })
-            .child("默认"),
-    );
+    let is_default_accent =
+        accent == "system" || accent.eq_ignore_ascii_case(crate::theme::DEFAULT_ACCENT_HEX);
+    if !is_default_accent {
+        let store_sys = view.store.clone();
+        swatches = swatches.child(
+            div()
+                .id("accent-system")
+                .px_2p5()
+                .h(px(24.0))
+                .rounded(px(12.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(palette.surface_alt)
+                .border_1()
+                .border_color(palette.border_strong)
+                .hover(move |s| s.bg(palette.surface_hover))
+                .text_size(px(11.5))
+                .text_color(palette.text_muted)
+                .on_click(move |_ev, _w, cx| {
+                    store_sys.update(cx, |s, cx| s.set_setting("ui.accent", json!("system"), cx));
+                })
+                .child("重置默认"),
+        );
+    }
 
     for (idx, (_label, hex)) in ACCENT_SWATCHES.iter().enumerate() {
-        let active = accent.eq_ignore_ascii_case(hex);
+        let active = accent.eq_ignore_ascii_case(hex)
+            || (accent == "system" && hex.eq_ignore_ascii_case(crate::theme::DEFAULT_ACCENT_HEX));
         let color = rgb(parse_hex_rgb(hex).unwrap_or(0x1767db));
         let hex_val = (*hex).to_string();
         let store_sw = view.store.clone();
         swatches = swatches.child(
             div()
                 .id(("accent-swatch", idx))
-                .size(px(22.0))
-                .rounded(px(11.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(color)
-                .border_2()
+                .p(px(2.0))
+                .rounded(px(14.0))
+                .border_1()
                 .border_color(if active {
-                    palette.text
-                } else {
                     color
+                } else {
+                    gpui::rgba(0x00000000)
                 })
                 .on_click(move |_ev, _w, cx| {
                     store_sw.update(cx, |s, cx| s.set_setting("ui.accent", json!(hex_val), cx));
                 })
-                .when(active, |el| el.child(icon("check", 12.0, rgb(0xffffff)))),
+                .child(
+                    div()
+                        .size(px(20.0))
+                        .rounded(px(10.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(color)
+                        .when(active, |el| el.child(icon("check", 11.5, rgb(0xffffff)))),
+                ),
         );
     }
 

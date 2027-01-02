@@ -24,62 +24,62 @@ const ASR_CATALOG: &[AsrCatalogItem] = &[
     AsrCatalogItem {
         id: "x-asr-zh-en",
         label: "X-ASR Zipformer2",
-        meta: "中/英混说 · ONNX CPU",
+        meta: "中/英混说 · ONNX CPU · ~140 MB",
     },
     AsrCatalogItem {
         id: "x-asr-zh-en-streaming",
         label: "X-ASR 480ms 流式",
-        meta: "中/英低延迟 · ONNX CPU",
+        meta: "中/英低延迟 · ONNX CPU · ~110 MB",
     },
     AsrCatalogItem {
         id: "parakeet-ja-dialogue",
         label: "Parakeet 日语对话 TDT",
-        meta: "日语首选 · ONNX CPU/Mac",
+        meta: "日语首选 · ONNX CPU/Mac · ~640 MB",
     },
     AsrCatalogItem {
         id: "kotoba-whisper-v2",
         label: "Kotoba-Whisper v2",
-        meta: "日语高精 · CUDA GPU",
+        meta: "日语高精 · CUDA GPU · ~1.5 GB",
     },
     AsrCatalogItem {
         id: "whisper-turbo-ko",
         label: "Whisper Turbo 韩语",
-        meta: "韩语高精 · CUDA GPU",
+        meta: "韩语高精 · CUDA GPU · ~1.6 GB",
     },
     AsrCatalogItem {
         id: "sensevoice-small",
         label: "SenseVoice Small",
-        meta: "中/英/日/韩/粤 · ONNX",
+        meta: "中/英/日/韩/粤 · ONNX · ~230 MB",
     },
     AsrCatalogItem {
         id: "parakeet-tdt-0.6b-v3",
         label: "Parakeet TDT v3",
-        meta: "英语/24 门欧语 · ONNX",
+        meta: "英语/24 门欧语 · ONNX · ~620 MB",
     },
     AsrCatalogItem {
         id: "large-v3-turbo",
         label: "Whisper Large v3 Turbo",
-        meta: "全语种 · CUDA GPU",
+        meta: "全语种 · CUDA GPU · ~1.6 GB",
     },
     AsrCatalogItem {
         id: "large-v3",
         label: "Whisper Large v3",
-        meta: "全语种最高精度 · GPU",
+        meta: "全语种最高精度 · GPU · ~2.9 GB",
     },
     AsrCatalogItem {
         id: "medium",
         label: "Whisper Medium",
-        meta: "全语种均衡 · GPU/CPU",
+        meta: "全语种均衡 · GPU/CPU · ~1.5 GB",
     },
     AsrCatalogItem {
         id: "small",
         label: "Whisper Small",
-        meta: "全语种轻量 · 2 GB+",
+        meta: "全语种轻量 · GPU/CPU · ~460 MB",
     },
     AsrCatalogItem {
         id: "base",
         label: "Whisper Base",
-        meta: "极速占位 · CPU",
+        meta: "极速占位 · CPU · ~145 MB",
     },
 ];
 
@@ -261,32 +261,10 @@ pub fn render(
             .pt_2()
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_muted)
-                            .child("本地识别模型"),
-                    )
-                    .when(!models.directory.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .font_family(mono_font_family())
-                                .text_size(px(11.0))
-                                .text_color(palette.text_subtle)
-                                .child(models.directory.clone()),
-                        )
-                    }),
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.text_muted)
+                    .child("本地识别模型"),
             )
             .child(
                 div()
@@ -364,6 +342,7 @@ pub fn render(
         engine_table = engine_table.child(
             div()
                 .id("asr-row-auto")
+                .rounded_t(px(9.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -528,6 +507,7 @@ pub fn render(
                 )
             };
 
+            let is_last = idx + 1 == ASR_CATALOG.len() && errors.get("asr.model").is_none();
             let mut row = div()
                 .id(("asr-row", idx))
                 .flex()
@@ -535,6 +515,7 @@ pub fn render(
                 .gap_2()
                 .px_4()
                 .py_2()
+                .when(is_last, |el| el.rounded_b(px(9.0)))
                 .bg(if is_sel {
                     palette.accent_soft
                 } else {
